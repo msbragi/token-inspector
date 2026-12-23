@@ -6,12 +6,18 @@ Lightweight, zero-dependency web app to inspect next-token probability distribut
 
 Inspired by **Salvatore Sanfilippo**'s (**antirez**) **DwarfStar / Predict** — see his original video walkthrough: [https://www.youtube.com/watch?v=vWOQFvroB1I&t=61s](https://www.youtube.com/watch?v=vWOQFvroB1I&t=61s).
 
+> New to tokens, entropy, perplexity, or `min-p`? Read the **[Beginner's Guide](guides/guide.md)** (also in [Italian](guides/guide.it.md)) with plain-English explanations and 5-minute hands-on experiments.
+
 ## Features
 
 - **Single standalone binary (Go 1.24 stdlib):** embeds the entire frontend via `//go:embed` and includes a transparent SSE reverse proxy (`/api/proxy`) to avoid CORS and Mixed Content issues with remote/VPN servers.
 - **Instant client-side sampling comparison:** fetches base (`T = 1.0`) `top_logprobs` once and recalculates `Temperature`, `Top-p`, `Min-p A`, and `Min-p B` in real time with zero extra network calls.
-- **DwarfStar-style probability table:** raw probability bars, relative probability (`p / p_max`), renormalized `After A` / `After B`, inline dashed `A cutoff` / `B cutoff` dividers, search/filter (`All`, `Kept by A`, `Kept by B`, `Diff B − A`), `Load more` (up to `top_logprobs = 100` on engines that support it), and click-any-token to append.
-- **Parallel streaming continuations (`Generate A` / `Generate B`):** highlights tokens chosen **below A's cutoff** in green with a live counter and hover popover showing rank, probability, relative %, `After A`, and `After B`.
+- **Entropy (`H`), Perplexity (`PPL`), Surprisal & `Heatmap` / `BPE` views:** displays Shannon entropy and perplexity (`2^H`) inline for `Base`, `After A`, and `After B` (with `?` tooltip noting top-K lower bounds), UTF-8 hex bytes & surprisal in the token popover, and a 3-way `Plain | Heatmap | BPE` toggle on generated continuations and sequences.
+- **Live Distribution Curve (`Chart`) & Monte Carlo `Roll 100×`:** collapsible pure-SVG probability curve above the table with `Lin | Log` scale toggle, live A/B cutoff markers, and 100-draw client-side sampling simulation comparing empirical vs theoretical frequencies.
+- **A/B Prompt Diff (`Predict | Compare` mode):** topbar workspace switch to inspect two prompts in parallel (preserving exact whitespace to test the *trailing space trap*), showing Jensen-Shannon divergence and a `Δp` diff table.
+- **Lightweight What-If Branching (`⎇`):** fork an alternative path from any candidate token in the table with a compact branch strip (`Main | Branch 2 | ...`) that appears only when branches exist.
+- **Auto-Adaptive Reasoning (`<think>`) Inspector:** detects `reasoning_content` and inline `<think>...</think>` blocks, separating collapsible `Think` vs `Answer` sections with average entropy badges and a `Truncate here & inspect` prefill action.
+- **DwarfStar-style probability table & streaming continuations:** raw/relative probability bars, `After A` / `After B`, inline cutoff dividers, search/filter (`All`, `Kept by A`, `Kept by B`, `Diff B − A`), `Load more` (up to `top_logprobs = 100`), and parallel streaming `Generate A` / `Generate B` highlighting tokens below A's cutoff.
 - **Multi-engine JSONC profiles (`config.json`):** supports `//` and `/* */` comments, automatic persistence of `active_profile`, true assistant prefill (`llama.cpp` / `vLLM`), and single-pass **Generate & Inspect** fallback for engines whose chat template closes assistant turns (e.g. `Strata`).
 
 ## Quick Start
@@ -101,10 +107,14 @@ GOOS=linux   GOARCH=amd64 go build -o bin/token-inspector-linux ./cmd/token-insp
 │       ├── index.html
 │       ├── style.css
 │       └── js/
-│           ├── sampling.js         # Pure temperature, top-p, min-p A/B math
+│           ├── sampling.js         # Pure temperature, top-p, min-p, entropy, UTF-8 math
+│           ├── chart.js            # Pure SVG distribution curve & Monte Carlo roll
+│           ├── diff.js             # A/B Prompt Diff & Jensen-Shannon divergence
+│           ├── reasoning.js        # <think> / reasoning_content parser & prefill builder
 │           ├── api.js              # OpenAI-compatible client & SSE parser
-│           ├── state.js            # State helpers & localStorage persistence
+│           ├── state.js            # State, branching helpers & localStorage persistence
 │           └── ui.js               # Interactive UI wiring
+├── guides/                         # User guides (EN / IT)
 ├── tests/                          # Node.js unit tests for frontend modules
 └── config.example.json             # Commented JSONC profile template
 ```

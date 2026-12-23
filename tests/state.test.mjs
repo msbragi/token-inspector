@@ -7,6 +7,9 @@ import {
   syncManualReply, 
   resetSampling, 
   filterTokens,
+  forkBranch,
+  switchBranch,
+  deleteBranch,
   loadState,
   saveState,
   clearState
@@ -125,6 +128,68 @@ describe('State Module', () => {
       // loadState should return default if cleared
       const state = loadState();
       assert.strictEqual(state.input.userPrompt, 'Write the first line of a short story.');
+    });
+
+    test('loadState migrates legacy state without branches', () => {
+      const legacyState = { input: { userPrompt: 'legacy' } };
+      storage['token-inspector-state'] = JSON.stringify(legacyState);
+      const loaded = loadState();
+      assert.ok(Array.isArray(loaded.branches));
+      assert.strictEqual(loaded.activeBranchId, null);
+    });
+  });
+
+  describe('Branching (Phase 4A)', () => {
+    test('forkBranch preserves Main and activates new branch', () => {
+      let state = createDefaultState();
+      const originalReply = state.input.assistantReply;
+      const token = ' alternative';
+
+      state = forkBranch(state, token);
+
+      assert.strictEqual(state.branches.length, 2);
+      assert.strictEqual(state.branches[0].id, 'main');
+      assert.strictEqual(state.branches[0].assistantReply, originalReply);
+      assert.strictEqual(state.activeBranchId, state.branches[1].id);
+      assert.ok(state.input.assistantReply.endsWith(token));
+    });
+
+    test('forkBranch with atIndex truncates correctly', () => {
+      let state = createDefaultState();
+      state = appendToken(state, ' token2');
+      const forked = forkBranch(state, ' new-end', 1);
+      assert.strictEqual(forked.branches[1].replyTokens.length, 2);
+      assert.strictEqual(forked.branches[1].replyTokens[1], ' new-end');
+    });
+
+    test('switchBranch saves active edits and restores target branch', () => {
+      let state = createDefaultState();
+      const originalReply = state.input.assistantReply;
+      state = forkBranch(state, ' forked-text');
+      const forkId = state.activeBranchId;
+      state = appendToken(state, ' more');
+
+      state = switchBranch(state, 'main');
+      assert.strictEqual(state.activeBranchId, 'main');
+      assert.strictEqual(state.input.assistantReply, originalReply);
+
+      state = switchBranch(state, forkId);
+      assert.strictEqual(state.activeBranchId, forkId);
+      assert.ok(state.input.assistantReply.endsWith(' forked-text more'));
+    });
+
+    test('deleteBranch removes branch safely and always keeps at least 1 branch', () => {
+      let state = createDefaultState();
+      state = forkBranch(state, ' b2');
+      const id2 = state.activeBranchId;
+
+      state = deleteBranch(state, id2);
+      assert.strictEqual(state.branches.length, 1);
+      assert.strictEqual(state.activeBranchId, 'main');
+
+      state = deleteBranch(state, 'main');
+      assert.strictEqual(state.branches.length, 1);
+      assert.strictEqual(state.activeBranchId, 'main');
     });
   });
 });

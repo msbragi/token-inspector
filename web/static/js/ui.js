@@ -1,5 +1,8 @@
-import { computeSamplingComparison, sampleToken, formatToken } from './sampling.js';
+import { computeSamplingComparison, sampleToken, formatToken, computeSurprisal, formatBytesHex } from './sampling.js';
 import { fetchConfig, fetchModels, inspectNextToken, generateAndInspect, streamContinuation } from './api.js';
+import { buildDistributionChartSvg, runMonteCarloRoll } from './chart.js';
+import { computePromptDiff } from './diff.js';
+import { splitReasoningSteps, buildTruncatedThinkPrefill } from './reasoning.js';
 import {
   createDefaultState,
   appendToken,
@@ -7,6 +10,9 @@ import {
   syncManualReply,
   resetSampling,
   filterTokens,
+  forkBranch,
+  deleteBranch,
+  switchBranch,
   loadState,
   saveState
 } from './state.js';
@@ -43,6 +49,8 @@ let inspectAbortController = null;
 let inspectDebounceTimer = null;
 let runLoopActive = false;
 let contAbortController = null;
+let seqViewMode = 'plain';
+let contViewMode = 'plain';
 
 const el = {
   // Header & settings
@@ -109,6 +117,7 @@ const el = {
   contPanel: document.getElementById('continuations-panel'),
   contTitle: document.getElementById('continuations-title'),
   contCutSummary: document.getElementById('continuations-cut-summary'),
+  contViewMode: document.getElementById('cont-view-mode'),
   clearCont: document.getElementById('clear-continuations'),
   contList: document.getElementById('continuations-list'),
 
@@ -117,15 +126,30 @@ const el = {
   seqTitle: document.getElementById('sequence-title'),
   clearSeq: document.getElementById('clear-sequence'),
   seqChips: document.getElementById('sequence-chips'),
+  seqViewMode: document.getElementById('seq-view-mode'),
 
   // Table & filters
   tokenSearch: document.getElementById('token-search'),
   tokenFilter: document.getElementById('token-filter'),
+  chartToggle: document.getElementById('chart-toggle'),
+  distChartPanel: document.getElementById('dist-chart-panel'),
+  distChartSvg: document.getElementById('dist-chart-svg'),
+  rollSummary: document.getElementById('roll-summary'),
   massSummary: document.getElementById('mass-summary'),
   tokenTbody: document.getElementById('token-tbody'),
   loadMoreWrap: document.getElementById('load-more-wrap'),
   loadMoreTokens: document.getElementById('load-more-tokens'),
-  tokenPopover: document.getElementById('token-popover')
+  tokenPopover: document.getElementById('token-popover'),
+
+  // Compare workspace
+  workspaceModeToggle: document.getElementById('workspace-mode-toggle'),
+  mainWorkspace: document.querySelector('.workspace'),
+  compareWorkspace: document.getElementById('compare-workspace'),
+  promptAInput: document.getElementById('prompt-a-input'),
+  promptBInput: document.getElementById('prompt-b-input'),
+  clearPromptABtn: document.getElementById('clear-prompt-a-btn'),
+  clearPromptBBtn: document.getElementById('clear-prompt-b-btn'),
+  compareBtn: document.getElementById('compare-btn')
 };
 
 const MODE_HINTS = {
@@ -205,20 +229,274 @@ function renderSequenceChips() {
   el.seqPanel.classList.remove('hidden');
   el.seqChips.innerHTML = '';
   const visibleCount = revealedCount > 0 ? revealedCount : sequenceSteps.length;
-  sequenceSteps.slice(0, visibleCount).forEach((step, idx) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `seq-chip${idx === activeSequenceIdx ? ' active' : ''}`;
-    btn.textContent = formatToken(step.token);
-    btn.title = `Step #${idx + 1}: click to inspect A vs B distribution`;
-    btn.addEventListener('click', () => {
-      activeSequenceIdx = idx;
-      lastTopLogprobs = step.topLogprobs || [];
-      renderSequenceChips();
-      renderComparison();
+
+  // Check for reasoning segments
+  const { hasReasoning, thinkSteps, answerSteps, thinkAvgEntropy, answerAvgEntropy } = splitReasoningSteps(sequenceSteps.slice(0, visibleCount));
+
+  if (hasReasoning) {
+    renderReasoningAwareSequence(thinkSteps, answerSteps, thinkAvgEntropy, answerAvgEntropy);
+  } else {
+    renderPlainSequence();
+  }
+
+  function renderPlainSequence() {
+    sequenceSteps.slice(0, visibleCount).forEach((step, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `seq-chip${idx === activeSequenceIdx ? ' active' : ''}`;
+
+      if (seqViewMode === 'bpe') {
+        // BPE mode: alternating tints and explicit markers
+        btn.classList.add(idx % 2 === 0 ? 'bpe-even' : 'bpe-odd');
+        const token = step.token || '';
+        const byteInfo = formatBytesHex(token, step.bytes);
+        if (byteInfo.isMultiByte) {
+          btn.classList.add('bpe-multibyte');
+        }
+        btn.textContent = formatToken(token);
+        btn.title = `Step #${idx + 1}: ${byteInfo.charCount} chars, ${byteInfo.byteCount} bytes (${byteInfo.hex})`;
+      } else if (seqViewMode === 'heatmap') {
+        // Heatmap mode: color by entropy/surprisal
+        const comp = computeSamplingComparison(step.topLogprobs || [], state.sampling);
+        const tokenIdx = comp.tokens.findIndex(t => t.token === step.token);
+        const match = tokenIdx >= 0 ? comp.tokens[tokenIdx] : null;
+        const surp = match?.surprisal ?? (match?.prob != null ? computeSurprisal(match.prob) : Infinity);
+
+        // Map surprisal to entropy level
+        let entropyLevel = 'low';
+        if (surp > 2.0) entropyLevel = 'high';
+        else if (surp > 1.0) entropyLevel = 'mid';
+
+        btn.classList.add('heatmap');
+        btn.setAttribute('data-entropy', entropyLevel);
+        btn.textContent = formatToken(step.token);
+        const hVal = comp.baseEntropy.toFixed(2);
+        const pplVal = comp.basePerplexity.toFixed(2);
+        const surpStr = isFinite(surp) ? surp.toFixed(2) : '∞';
+        btn.title = `Step #${idx + 1}: H ${hVal} bit, PPL ${pplVal}, surprisal ${surpStr} bit`;
+      } else {
+        // Plain mode: existing rendering
+        btn.textContent = formatToken(step.token);
+        btn.title = `Step #${idx + 1}: click to inspect A vs B distribution`;
+      }
+
+      btn.addEventListener('click', () => {
+        activeSequenceIdx = idx;
+        lastTopLogprobs = step.topLogprobs || [];
+        renderSequenceChips();
+        renderComparison();
+      });
+
+      // Wrap chip in container with fork button
+      const wrapper = document.createElement('div');
+      wrapper.className = 'sequence-chip-wrapper';
+      wrapper.appendChild(btn);
+
+      const forkBtn = document.createElement('button');
+      forkBtn.type = 'button';
+      forkBtn.className = 'seq-fork-btn';
+      forkBtn.textContent = '⎇';
+      forkBtn.title = 'Fork from this token';
+      forkBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleForkFromToken(step.token);
+      });
+      wrapper.appendChild(forkBtn);
+
+      el.seqChips.appendChild(wrapper);
     });
-    el.seqChips.appendChild(btn);
-  });
+  }
+
+  function renderReasoningAwareSequence(thinkSteps, answerSteps, thinkAvgEntropy, answerAvgEntropy) {
+    // Create Think section (collapsible)
+    if (thinkSteps.length > 0) {
+      const thinkSection = document.createElement('div');
+      thinkSection.className = 'sequence-reasoning-section';
+
+      const thinkHeader = document.createElement('div');
+      thinkHeader.className = 'sequence-reasoning-header';
+
+      const thinkToggle = document.createElement('button');
+      thinkToggle.type = 'button';
+      thinkToggle.className = 'sequence-reasoning-toggle';
+      thinkToggle.textContent = '▼ Think';
+
+      const avgThinkEntropy = typeof thinkAvgEntropy === 'number' ? thinkAvgEntropy.toFixed(2) : '—';
+      const thinkBadge = document.createElement('span');
+      thinkBadge.className = 'sequence-entropy-badge';
+      thinkBadge.textContent = `H ${avgThinkEntropy}`;
+
+      thinkHeader.appendChild(thinkToggle);
+      thinkHeader.appendChild(thinkBadge);
+      thinkSection.appendChild(thinkHeader);
+
+      const thinkContent = document.createElement('div');
+      thinkContent.className = 'sequence-reasoning-content';
+
+      thinkSteps.forEach((step, stepIdx) => {
+        const globalIdx = step.stepIndex ?? stepIdx;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `seq-chip reasoning${globalIdx === activeSequenceIdx ? ' active' : ''}`;
+
+        if (seqViewMode === 'bpe') {
+          btn.classList.add(globalIdx % 2 === 0 ? 'bpe-even' : 'bpe-odd');
+          const token = step.token || '';
+          const byteInfo = formatBytesHex(token, step.bytes);
+          if (byteInfo.isMultiByte) {
+            btn.classList.add('bpe-multibyte');
+          }
+          btn.textContent = formatToken(token);
+          btn.title = `Think #${stepIdx + 1}: ${byteInfo.charCount} chars, ${byteInfo.byteCount} bytes (${byteInfo.hex})`;
+        } else if (seqViewMode === 'heatmap') {
+          const comp = computeSamplingComparison(step.topLogprobs || [], state.sampling);
+          const tokenIdx = comp.tokens.findIndex(t => t.token === step.token);
+          const match = tokenIdx >= 0 ? comp.tokens[tokenIdx] : null;
+          const surp = match?.surprisal ?? (match?.prob != null ? computeSurprisal(match.prob) : Infinity);
+
+          let entropyLevel = 'low';
+          if (surp > 2.0) entropyLevel = 'high';
+          else if (surp > 1.0) entropyLevel = 'mid';
+
+          btn.classList.add('heatmap');
+          btn.setAttribute('data-entropy', entropyLevel);
+          btn.textContent = formatToken(step.token);
+          const hVal = comp.baseEntropy.toFixed(2);
+          const surpStr = isFinite(surp) ? surp.toFixed(2) : '∞';
+          btn.title = `Think #${stepIdx + 1}: H ${hVal} bit, surprisal ${surpStr} bit`;
+        } else {
+          btn.textContent = formatToken(step.token);
+          btn.title = `Think #${stepIdx + 1}: click to inspect`;
+        }
+
+        btn.addEventListener('click', () => {
+          activeSequenceIdx = globalIdx;
+          lastTopLogprobs = step.topLogprobs || [];
+          renderSequenceChips();
+          renderComparison();
+        });
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'sequence-chip-wrapper';
+        wrapper.appendChild(btn);
+
+        // Add truncate button for active think chip
+        if (globalIdx === activeSequenceIdx) {
+          const truncateBtn = document.createElement('button');
+          truncateBtn.type = 'button';
+          truncateBtn.className = 'seq-truncate-btn';
+          truncateBtn.textContent = 'Truncate here & inspect';
+          truncateBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            handleTruncateAndInspect(thinkSteps, stepIdx + 1);
+          });
+          wrapper.appendChild(truncateBtn);
+        }
+
+        thinkContent.appendChild(wrapper);
+      });
+
+      thinkSection.appendChild(thinkContent);
+      el.seqChips.appendChild(thinkSection);
+
+      // Toggle behavior
+      let thinkExpanded = true;
+      thinkToggle.addEventListener('click', () => {
+        thinkExpanded = !thinkExpanded;
+        thinkContent.classList.toggle('hidden', !thinkExpanded);
+        thinkToggle.textContent = thinkExpanded ? '▼ Think' : '▶ Think';
+      });
+    }
+
+    // Create Answer section
+    if (answerSteps.length > 0) {
+      const answerSection = document.createElement('div');
+      answerSection.className = 'sequence-reasoning-section answer';
+
+      const answerHeader = document.createElement('div');
+      answerHeader.className = 'sequence-reasoning-header';
+
+      const answerTitle = document.createElement('span');
+      answerTitle.className = 'sequence-reasoning-title';
+      answerTitle.textContent = 'Answer';
+
+      const avgAnswerEntropy = typeof answerAvgEntropy === 'number' ? answerAvgEntropy.toFixed(2) : '—';
+      const answerBadge = document.createElement('span');
+      answerBadge.className = 'sequence-entropy-badge';
+      answerBadge.textContent = `H ${avgAnswerEntropy}`;
+
+      answerHeader.appendChild(answerTitle);
+      answerHeader.appendChild(answerBadge);
+      answerSection.appendChild(answerHeader);
+
+      const answerContent = document.createElement('div');
+      answerContent.className = 'sequence-reasoning-content';
+
+      answerSteps.forEach((step, stepIdx) => {
+        const globalIdx = step.stepIndex ?? stepIdx;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `seq-chip${globalIdx === activeSequenceIdx ? ' active' : ''}`;
+
+        if (seqViewMode === 'bpe') {
+          btn.classList.add(globalIdx % 2 === 0 ? 'bpe-even' : 'bpe-odd');
+          const token = step.token || '';
+          const byteInfo = formatBytesHex(token, step.bytes);
+          if (byteInfo.isMultiByte) {
+            btn.classList.add('bpe-multibyte');
+          }
+          btn.textContent = formatToken(token);
+          btn.title = `Answer #${stepIdx + 1}: ${byteInfo.charCount} chars, ${byteInfo.byteCount} bytes (${byteInfo.hex})`;
+        } else if (seqViewMode === 'heatmap') {
+          const comp = computeSamplingComparison(step.topLogprobs || [], state.sampling);
+          const tokenIdx = comp.tokens.findIndex(t => t.token === step.token);
+          const match = tokenIdx >= 0 ? comp.tokens[tokenIdx] : null;
+          const surp = match?.surprisal ?? (match?.prob != null ? computeSurprisal(match.prob) : Infinity);
+
+          let entropyLevel = 'low';
+          if (surp > 2.0) entropyLevel = 'high';
+          else if (surp > 1.0) entropyLevel = 'mid';
+
+          btn.classList.add('heatmap');
+          btn.setAttribute('data-entropy', entropyLevel);
+          btn.textContent = formatToken(step.token);
+          const hVal = comp.baseEntropy.toFixed(2);
+          const surpStr = isFinite(surp) ? surp.toFixed(2) : '∞';
+          btn.title = `Answer #${stepIdx + 1}: H ${hVal} bit, surprisal ${surpStr} bit`;
+        } else {
+          btn.textContent = formatToken(step.token);
+          btn.title = `Answer #${stepIdx + 1}: click to inspect A vs B distribution`;
+        }
+
+        btn.addEventListener('click', () => {
+          activeSequenceIdx = globalIdx;
+          lastTopLogprobs = step.topLogprobs || [];
+          renderSequenceChips();
+          renderComparison();
+        });
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'sequence-chip-wrapper';
+        wrapper.appendChild(btn);
+
+        const forkBtn = document.createElement('button');
+        forkBtn.type = 'button';
+        forkBtn.className = 'seq-fork-btn';
+        forkBtn.textContent = '⎇';
+        forkBtn.title = 'Fork from this token';
+        forkBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handleForkFromToken(step.token);
+        });
+        wrapper.appendChild(forkBtn);
+
+        answerContent.appendChild(wrapper);
+      });
+
+      answerSection.appendChild(answerContent);
+      el.seqChips.appendChild(answerSection);
+    }
+  }
 }
 
 function applyProfile(profileId, resetModel = true) {
@@ -370,6 +648,27 @@ function renderComparison() {
 
   el.massSummary.textContent = `Top ${tokens.length} tokens · ${fmtPct(capturedMass)} mass captured (T=1 base)`;
 
+  // Add entropy and perplexity to mass summary and comparison cards when tokens are present
+  if (tokens.length > 0) {
+    const entropySymbol = lastComparison.entropyIsLowerBound ? '≈' : '=';
+    el.massSummary.textContent += ` · H ${entropySymbol} ${lastComparison.baseEntropy.toFixed(2)} bit (PPL ${lastComparison.basePerplexity.toFixed(2)})`;
+    const tipText = lastComparison.entropyIsLowerBound
+      ? `H = Shannon entropy (lower bound over top-${tokens.length} tokens; ${fmtPct(lastComparison.tailMass)} tail mass not in top-K). PPL = 2^H (effective number of plausible choices).`
+      : 'H = Shannon entropy in bits. PPL = 2^H (effective number of plausible choices at this step).';
+    const infoTip = document.createElement('span');
+    infoTip.className = 'info-tip';
+    infoTip.tabIndex = 0;
+    infoTip.textContent = '?';
+    infoTip.setAttribute('aria-label', tipText);
+    infoTip.dataset.tip = tipText;
+    el.massSummary.appendChild(infoTip);
+
+    const aMetrics = lastComparison.resultsA;
+    const bMetrics = lastComparison.resultsB;
+    el.cardAMeta.textContent += ` · PPL ${aMetrics.perplexity.toFixed(2)} (H ${aMetrics.entropy.toFixed(2)}b)`;
+    el.cardBMeta.textContent += ` · PPL ${bMetrics.perplexity.toFixed(2)} (H ${bMetrics.entropy.toFixed(2)}b)`;
+  }
+
   const maxLoad = activeProfile.raw_completions ? 100 : 20;
   const canLoadMore = tokens.length > 0 && state.connection.topLogprobs < maxLoad;
   el.loadMoreWrap.classList.toggle('hidden', !canLoadMore);
@@ -379,13 +678,16 @@ function renderComparison() {
   }
 
   renderTable(tokens, resultsA.cutoffIndex, resultsB.cutoffIndex);
+  if (el.distChartPanel && !el.distChartPanel.classList.contains('hidden')) {
+    renderDistributionChart();
+  }
 }
 
 function createCutoffRow(label, cls) {
   const tr = document.createElement('tr');
   tr.className = 'cutoff-row';
   const td = document.createElement('td');
-  td.colSpan = 6;
+  td.colSpan = 7;
   const div = document.createElement('div');
   div.className = `cutoff-line ${cls}`;
   div.textContent = label;
@@ -400,7 +702,7 @@ function renderTable(allTokens, cutoffIndexA, cutoffIndexB) {
   if (!allTokens.length) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.className = 'empty-cell';
     td.textContent = state.connection.model
       ? 'No tokens available yet.'
@@ -416,7 +718,7 @@ function renderTable(allTokens, cutoffIndexA, cutoffIndexB) {
   if (!visible.length) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.className = 'empty-cell';
     td.textContent = 'No tokens match the current filter.';
     tr.appendChild(td);
@@ -495,6 +797,22 @@ function renderTable(allTokens, cutoffIndexA, cutoffIndexB) {
     }
 
     tr.append(tdRank, tdTok, tdProb, tdRel, tdA, tdB);
+
+    // Add fork button to token row
+    const tdFork = document.createElement('td');
+    tdFork.className = 'col-fork';
+    const forkBtn = document.createElement('button');
+    forkBtn.type = 'button';
+    forkBtn.className = 'table-fork-btn';
+    forkBtn.textContent = '⎇';
+    forkBtn.title = 'Fork from this token';
+    forkBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleForkFromToken(tok.token);
+    });
+    tdFork.appendChild(forkBtn);
+    tr.appendChild(tdFork);
+
     el.tokenTbody.appendChild(tr);
   });
 }
@@ -765,7 +1083,7 @@ function hideTokenPopover() {
 }
 
 function showTokenPopover(target, info) {
-  const { token, rank, prob, relative, afterA, afterB, cutByA } = info;
+  const { token, rank, prob, relative, afterA, afterB, cutByA, bytes, surprisal } = info;
   el.tokenPopover.innerHTML = '';
 
   const head = document.createElement('div');
@@ -795,6 +1113,18 @@ function showTokenPopover(target, info) {
   addRow('After A', afterA != null ? fmtPct(afterA) : '— (cut)');
   addRow('After B', afterB != null ? fmtPct(afterB) : '—');
 
+  // Add surprisal if available
+  const surp = surprisal != null ? surprisal : (prob != null ? computeSurprisal(prob) : null);
+  if (surp != null && isFinite(surp)) {
+    addRow('Surprisal', `${surp.toFixed(2)} bit`);
+  }
+
+  // Add UTF-8 byte info
+  const byteInfo = formatBytesHex(token, bytes);
+  if (byteInfo.byteCount > 0) {
+    addRow('UTF-8', `${byteInfo.hex} (${byteInfo.byteCount}B)`);
+  }
+
   el.tokenPopover.append(head, grid);
   el.tokenPopover.classList.remove('hidden');
 
@@ -806,7 +1136,7 @@ function showTokenPopover(target, info) {
   el.tokenPopover.style.top = `${Math.round(top)}px`;
 }
 
-function createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot) {
+function createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot, tokenIndex = 0, isReasoning = false) {
   if (!logprobEntry || !Array.isArray(logprobEntry.top_logprobs) || !logprobEntry.top_logprobs.length) {
     return document.createTextNode(delta);
   }
@@ -825,7 +1155,9 @@ function createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot) {
         relative: match.relative,
         afterA: match.afterA,
         afterB: match.afterB,
-        cutByA: match.afterA === null
+        cutByA: match.afterA === null,
+        surprisal: match.surprisal,
+        bytes: logprobEntry.bytes || null
       }
     : {
         token: delta,
@@ -834,12 +1166,27 @@ function createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot) {
         relative: maxProb > 0 ? rawProb / maxProb : null,
         afterA: null,
         afterB: null,
-        cutByA: true
+        cutByA: true,
+        surprisal: computeSurprisal(rawProb),
+        bytes: logprobEntry.bytes || null
       };
 
+  const surp = info.surprisal ?? Infinity;
+  let entropyLevel = 'low';
+  if (surp > 2.0) entropyLevel = 'high';
+  else if (surp > 1.0) entropyLevel = 'mid';
+
+  const byteInfo = formatBytesHex(delta, info.bytes);
   const span = document.createElement('span');
-  span.className = `cont-tok${info.cutByA ? ' cut-by-a' : ''}`;
-  span.textContent = delta;
+  span.className = `cont-tok${info.cutByA ? ' cut-by-a' : ''}${isReasoning ? ' reasoning' : ''}`;
+  span.dataset.entropy = entropyLevel;
+  span.dataset.bpeParity = tokenIndex % 2 === 0 ? 'even' : 'odd';
+  if (byteInfo.isMultiByte) {
+    span.dataset.multibyte = 'true';
+  }
+  span.dataset.raw = delta;
+  span.dataset.bpe = `${formatToken(delta).replace(/↵/g, '↵\n')}\u200B`;
+  span.textContent = contViewMode === 'bpe' ? span.dataset.bpe : delta;
   span.addEventListener('mouseenter', () => showTokenPopover(span, info));
   span.addEventListener('mouseleave', hideTokenPopover);
   return { node: span, cutByA: info.cutByA };
@@ -904,7 +1251,7 @@ async function runContinuations(variant) {
 
     item.append(head, body);
     el.contList.appendChild(item);
-    cards.push({ statusSpan, genSpan, cardCutBadge, cardCutCount: 0 });
+    cards.push({ statusSpan, genSpan, cardCutBadge, cardCutCount: 0, tokenCount: 0 });
   }
 
   const samplingSnapshot = {
@@ -935,8 +1282,8 @@ async function runContinuations(variant) {
               maxTokens,
               topLogprobs: streamTopLogprobs
             },
-            (delta, logprobEntry) => {
-              const res = createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot);
+            (delta, logprobEntry, isReasoning = false) => {
+              const res = createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot, card.tokenCount++, isReasoning);
               if (res instanceof Node) {
                 card.genSpan.appendChild(res);
               } else {
@@ -1136,6 +1483,31 @@ el.clearSeq.addEventListener('click', () => {
   resetSequenceBuffer();
 });
 
+// Sequence view mode toggle
+el.seqViewMode.querySelectorAll('.seq-mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    seqViewMode = btn.dataset.mode;
+    el.seqViewMode.querySelectorAll('.seq-mode-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderSequenceChips();
+  });
+});
+
+// Continuations view mode toggle
+if (el.contViewMode) {
+  el.contViewMode.querySelectorAll('.seq-mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      contViewMode = btn.dataset.mode;
+      el.contViewMode.querySelectorAll('.seq-mode-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      el.contList.dataset.viewMode = contViewMode;
+      el.contList.querySelectorAll('.cont-tok').forEach(span => {
+        span.textContent = contViewMode === 'bpe' ? (span.dataset.bpe ?? span.textContent) : (span.dataset.raw ?? span.textContent);
+      });
+    });
+  });
+}
+
 // Filter events
 el.tokenSearch.addEventListener('input', () => {
   state.filter.query = el.tokenSearch.value;
@@ -1146,7 +1518,431 @@ el.tokenFilter.addEventListener('change', () => {
   renderComparison();
 });
 
+// Chart panel toggle
+el.chartToggle.addEventListener('click', () => {
+  const isHidden = el.distChartPanel.classList.contains('hidden');
+  el.distChartPanel.classList.toggle('hidden');
+  el.chartToggle.textContent = isHidden ? 'Hide Chart' : 'Chart';
+  
+  if (isHidden && lastComparison) {
+    renderDistributionChart();
+  }
+});
+
+// Scale toggle buttons
+document.querySelectorAll('.dist-chart-scale-toggle .seq-mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.dist-chart-scale-toggle .seq-mode-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    if (lastComparison && !el.distChartPanel.classList.contains('hidden')) {
+      renderDistributionChart();
+    }
+  });
+});
+
+// Roll buttons
+document.getElementById('roll-a').addEventListener('click', () => handleRoll('a'));
+document.getElementById('roll-b').addEventListener('click', () => handleRoll('b'));
+
+function renderDistributionChart() {
+  if (!lastComparison || lastComparison.tokens.length === 0) {
+    el.distChartSvg.innerHTML = '<div style="color: var(--text-muted); font-size: 12px;">No tokens to display</div>';
+    return;
+  }
+
+  const activeScaleBtn = document.querySelector('.dist-chart-scale-toggle .seq-mode-btn.active');
+  const scale = activeScaleBtn?.dataset.scale || 'linear';
+
+  const svgString = buildDistributionChartSvg(lastComparison, { scale, width: 600, height: 96 });
+  el.distChartSvg.innerHTML = svgString;
+}
+
+function handleRoll(which) {
+  if (!lastComparison || lastComparison.tokens.length === 0) return;
+
+  const key = which === 'a' ? 'afterA' : 'afterB';
+  const label = which === 'a' ? 'A' : 'B';
+  const roll = runMonteCarloRoll(lastComparison.tokens, key, 100);
+
+  el.rollSummary.innerHTML = '';
+  const title = document.createElement('strong');
+  title.textContent = `Roll 100× (${label}):`;
+  el.rollSummary.appendChild(title);
+
+  roll.results.slice(0, 6).forEach(({ token, count, theoreticalProb }) => {
+    const pill = document.createElement('span');
+    pill.className = 'roll-pill';
+    const theoPct = (theoreticalProb * 100).toFixed(1);
+    pill.textContent = `${formatToken(token)} ${count}× (th ${theoPct}%)`;
+    el.rollSummary.appendChild(pill);
+  });
+
+  if (roll.results.length > 6) {
+    const more = document.createElement('span');
+    more.textContent = `+${roll.results.length - 6} others`;
+    el.rollSummary.appendChild(more);
+  }
+
+  el.rollSummary.classList.remove('hidden');
+}
+
+// Compare workspace logic
+let lastDiffResult = null;
+
+function switchWorkspaceMode(mode) {
+  if (mode === 'predict') {
+    el.mainWorkspace.style.display = '';
+    el.compareWorkspace.classList.add('hidden');
+    // Show all predict-specific elements
+    document.querySelectorAll('.col-left, .col-right').forEach(el => {
+      el.style.display = '';
+    });
+  } else if (mode === 'compare') {
+    el.mainWorkspace.style.display = 'none';
+    el.compareWorkspace.classList.remove('hidden');
+  }
+
+  // Update mode buttons
+  el.workspaceModeToggle.querySelectorAll('.mode-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+}
+
+function setCompareStatus(text, isError = false) {
+  const statusEl = document.getElementById('compare-status');
+  if (!statusEl) return;
+  statusEl.textContent = text;
+  statusEl.classList.toggle('error', isError);
+}
+
+async function runCompare() {
+  const promptA = el.promptAInput.value;
+  const promptB = el.promptBInput.value;
+
+  if (!promptA.trim() || !promptB.trim()) {
+    setCompareStatus('Please enter both Prompt A and Prompt B to compare.', true);
+    return;
+  }
+
+  if (!state.connection.model) {
+    setCompareStatus('No model selected. Pick a model from the top-right pill first.', true);
+    return;
+  }
+
+  el.compareBtn.disabled = true;
+  el.compareBtn.textContent = 'Comparing...';
+  setCompareStatus('Inspecting both prompts in parallel...');
+
+  try {
+    // Run both inspectNextToken calls in parallel (preserving exact whitespace/trailing spaces)
+    const [resA, resB] = await Promise.all([
+      inspectNextToken(
+        state.connection,
+        {
+          mode: state.input.mode,
+          model: state.connection.model,
+          userPrompt: promptA,
+          assistantReply: '',
+          topLogprobs: state.connection.topLogprobs,
+          extraBody: activeProfile.extra_body
+        },
+        null
+      ),
+      inspectNextToken(
+        state.connection,
+        {
+          mode: state.input.mode,
+          model: state.connection.model,
+          userPrompt: promptB,
+          assistantReply: '',
+          topLogprobs: state.connection.topLogprobs,
+          extraBody: activeProfile.extra_body
+        },
+        null
+      )
+    ]);
+
+    // Compute diff using computePromptDiff
+    const diffResult = computePromptDiff(
+      resA.topLogprobs || [],
+      resB.topLogprobs || [],
+      { temperature: state.sampling.temperature }
+    );
+
+    lastDiffResult = { resA, resB, diffResult };
+    renderDiffTable(diffResult);
+
+    setCompareStatus(`Compared ${diffResult.rows.length} tokens · JS divergence = ${diffResult.jsDivergence.toFixed(3)} bit (0 = identical, 1 = completely different)`);
+  } catch (err) {
+    setCompareStatus(`Error: ${err.message}`, true);
+  } finally {
+    el.compareBtn.disabled = false;
+    el.compareBtn.textContent = 'Compare Prompts';
+  }
+}
+
+function renderDiffTable(diffResult) {
+  const { rows, jsDivergence } = diffResult;
+
+  if (rows.length === 0) {
+    showError('No tokens to compare.');
+    return;
+  }
+
+  // Create or update diff table container
+  let tableWrap = document.getElementById('diff-table-wrap');
+  if (!tableWrap) {
+    tableWrap = document.createElement('div');
+    tableWrap.id = 'diff-table-wrap';
+    tableWrap.className = 'diff-table-wrap';
+    el.compareWorkspace.appendChild(tableWrap);
+  }
+
+  tableWrap.innerHTML = '';
+
+  const table = document.createElement('table');
+  table.className = 'diff-table';
+
+  // Header
+  const thead = document.createElement('thead');
+  const headerRow = document.createElement('tr');
+  ['Token', 'Prompt A', 'Prompt B', 'Δp', 'Status'].forEach(text => {
+    const th = document.createElement('th');
+    th.textContent = text;
+    headerRow.appendChild(th);
+  });
+  thead.appendChild(headerRow);
+  table.appendChild(thead);
+
+  // Body
+  const tbody = document.createElement('tbody');
+  rows.forEach(row => {
+    const tr = document.createElement('tr');
+
+    // Token cell
+    const tdToken = document.createElement('td');
+    tdToken.className = 'diff-token-cell';
+    tdToken.textContent = formatToken(row.token);
+    tr.appendChild(tdToken);
+
+    // Prob A cell
+    const tdProbA = document.createElement('td');
+    tdProbA.className = 'diff-prob-cell';
+    tdProbA.textContent = row.prob1 > 0 ? fmtPct(row.prob1) : '—';
+    tr.appendChild(tdProbA);
+
+    // Prob B cell
+    const tdProbB = document.createElement('td');
+    tdProbB.className = 'diff-prob-cell';
+    tdProbB.textContent = row.prob2 > 0 ? fmtPct(row.prob2) : '—';
+    tr.appendChild(tdProbB);
+
+    // Delta cell (green/red)
+    const tdDelta = document.createElement('td');
+    tdDelta.className = 'diff-delta-cell';
+    if (row.deltaProb > 0.001) {
+      tdDelta.classList.add('diff-delta-positive');
+      tdDelta.textContent = `+${fmtPct(row.deltaProb)}`;
+    } else if (row.deltaProb < -0.001) {
+      tdDelta.classList.add('diff-delta-negative');
+      tdDelta.textContent = fmtPct(row.deltaProb);
+    } else {
+      tdDelta.textContent = '—';
+    }
+    tr.appendChild(tdDelta);
+
+    // Status cell
+    const tdStatus = document.createElement('td');
+    const statusBadge = document.createElement('span');
+    statusBadge.className = `diff-status-badge diff-status-${row.status}`;
+    statusBadge.textContent = row.status === 'both' ? 'Both' : row.status === 'only-1' ? 'A only' : 'B only';
+    tdStatus.appendChild(statusBadge);
+    tr.appendChild(tdStatus);
+
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+
+  tableWrap.appendChild(table);
+}
+
+// Mode switch event listeners
+el.workspaceModeToggle.querySelectorAll('.mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.mode;
+    switchWorkspaceMode(mode);
+  });
+});
+
+// Compare button event listener
+el.compareBtn.addEventListener('click', runCompare);
+
+// Branch bar initialization (progressive disclosure: shown only when >= 2 branches exist)
+const branchBar = document.getElementById('branch-bar');
+
+function renderBranchBar() {
+  if (!branchBar) return;
+
+  const branches = state.branches || [];
+  branchBar.classList.toggle('hidden', branches.length <= 1);
+  if (branches.length <= 1) {
+    branchBar.innerHTML = '';
+    return;
+  }
+
+  branchBar.innerHTML = '';
+  branches.forEach(branch => {
+    const tab = document.createElement('div');
+    tab.className = `branch-tab${branch.id === state.activeBranchId ? ' active' : ''}`;
+    tab.title = branch.assistantReply || '(empty)';
+
+    const label = document.createElement('span');
+    label.textContent = branch.label || branch.id;
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'branch-tab-delete';
+    deleteBtn.textContent = '×';
+    deleteBtn.title = 'Close branch';
+    deleteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      handleDeleteBranch(branch.id);
+    });
+
+    tab.append(label, deleteBtn);
+    tab.addEventListener('click', () => handleSwitchBranch(branch.id));
+    branchBar.appendChild(tab);
+  });
+}
+
+function handleForkFromToken(token) {
+  if (!token) return;
+  state = forkBranch(state, token);
+  el.assistantReply.value = state.input.assistantReply;
+  persist();
+  renderBranchBar();
+  runInspect();
+}
+
+function handleTruncateAndInspect(thinkSteps, keepCount) {
+  const truncatedPrefill = buildTruncatedThinkPrefill(thinkSteps, keepCount);
+  state = syncManualReply(state, truncatedPrefill);
+  el.assistantReply.value = truncatedPrefill;
+  persist();
+  runInspect();
+}
+
+function handleDeleteBranch(branchId) {
+  state = deleteBranch(state, branchId);
+  el.assistantReply.value = state.input.assistantReply;
+  persist();
+  renderBranchBar();
+  runInspect();
+}
+
+function handleSwitchBranch(branchId) {
+  if (branchId === state.activeBranchId) return;
+  state = switchBranch(state, branchId);
+  el.assistantReply.value = state.input.assistantReply;
+  persist();
+  renderBranchBar();
+  runInspect();
+}
+
+// Clear prompt buttons
+el.clearPromptABtn.addEventListener('click', () => {
+  el.promptAInput.value = '';
+  el.promptAInput.focus();
+});
+
+el.clearPromptBBtn.addEventListener('click', () => {
+  el.promptBInput.value = '';
+  el.promptBInput.focus();
+});
+
+const copyAToBBtn = document.getElementById('copy-a-to-b-btn');
+if (copyAToBBtn) {
+  copyAToBBtn.addEventListener('click', () => {
+    el.promptBInput.value = el.promptAInput.value;
+    el.promptBInput.focus();
+  });
+}
+
+// Theme switcher (System / Light / Dark)
+const THEME_STORAGE_KEY = 'token-inspector-theme';
+const THEME_META = {
+  system: { icon: '◐', label: 'System' },
+  light: { icon: '☀', label: 'Light' },
+  dark: { icon: '☾', label: 'Dark' }
+};
+
+function initThemeSwitcher() {
+  const toggleBtn = document.getElementById('theme-toggle');
+  const menu = document.getElementById('theme-menu');
+  const iconEl = document.getElementById('theme-active-icon');
+  const labelEl = document.getElementById('theme-active-label');
+  if (!toggleBtn || !menu) return;
+
+  const setMenuOpen = (open) => {
+    menu.classList.toggle('hidden', !open);
+    toggleBtn.setAttribute('aria-expanded', String(open));
+  };
+
+  const applyTheme = (mode) => {
+    const validMode = THEME_META[mode] ? mode : 'system';
+    if (validMode === 'system') {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = validMode;
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, validMode);
+    } catch (e) {}
+
+    iconEl.textContent = THEME_META[validMode].icon;
+    labelEl.textContent = THEME_META[validMode].label;
+    menu.querySelectorAll('.theme-option').forEach((opt) => {
+      const isActive = opt.dataset.themeValue === validMode;
+      opt.classList.toggle('active', isActive);
+      opt.setAttribute('aria-checked', String(isActive));
+    });
+  };
+
+  let savedTheme = 'system';
+  try {
+    savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || 'system';
+  } catch (e) {}
+  applyTheme(savedTheme);
+
+  toggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isOpen = !menu.classList.contains('hidden');
+    setMenuOpen(!isOpen);
+  });
+
+  menu.querySelectorAll('.theme-option').forEach((opt) => {
+    opt.addEventListener('click', () => {
+      applyTheme(opt.dataset.themeValue);
+      setMenuOpen(false);
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !toggleBtn.contains(e.target)) {
+      setMenuOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.classList.contains('hidden')) {
+      setMenuOpen(false);
+    }
+  });
+}
+
 // Boot
+initThemeSwitcher();
 syncControlsFromState();
+renderBranchBar();
 renderComparison();
 initServerConfig().then(() => loadModelsList(true));

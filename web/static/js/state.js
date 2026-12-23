@@ -34,7 +34,9 @@ export function createDefaultState() {
     filter: {
       query: '',
       view: 'all'
-    }
+    },
+    branches: [],
+    activeBranchId: null
   };
 }
 
@@ -135,7 +137,10 @@ export function loadState() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
-      return JSON.parse(saved);
+      const parsed = JSON.parse(saved);
+      if (!Array.isArray(parsed.branches)) parsed.branches = [];
+      if (parsed.activeBranchId === undefined) parsed.activeBranchId = null;
+      return parsed;
     }
   } catch (e) {
     console.warn('Failed to load state from localStorage:', e);
@@ -163,4 +168,99 @@ export function clearState() {
   } catch (e) {
     console.warn('Failed to clear state from localStorage:', e);
   }
+}
+
+// Pure Branching Helpers (Phase 4A)
+
+function syncActiveBranchSnapshot(state) {
+  if (!Array.isArray(state.branches) || !state.activeBranchId) return;
+  const active = state.branches.find(b => b.id === state.activeBranchId);
+  if (active) {
+    active.replyTokens = [...state.input.replyTokens];
+    active.assistantReply = state.input.assistantReply;
+  }
+}
+
+/**
+ * Forks a new branch from the current reply (or truncated at atIndex).
+ * On the first fork, preserves the current reply as "Main" so the user can always switch back.
+ */
+export function forkBranch(state, token, atIndex = null) {
+  const newState = JSON.parse(JSON.stringify(state));
+  if (!Array.isArray(newState.branches)) newState.branches = [];
+
+  if (newState.branches.length === 0) {
+    newState.branches.push({
+      id: 'main',
+      label: 'Main',
+      replyTokens: [...newState.input.replyTokens],
+      assistantReply: newState.input.assistantReply
+    });
+    newState.activeBranchId = 'main';
+  } else {
+    syncActiveBranchSnapshot(newState);
+  }
+
+  let sourceTokens = [...newState.input.replyTokens];
+  if (atIndex !== null && atIndex >= 0 && atIndex < sourceTokens.length) {
+    sourceTokens = sourceTokens.slice(0, atIndex);
+  }
+
+  const newBranchId = 'branch-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+  const newTokens = [...sourceTokens];
+  if (token) newTokens.push(token);
+
+  const newBranch = {
+    id: newBranchId,
+    label: `Branch ${newState.branches.length + 1}`,
+    replyTokens: newTokens,
+    assistantReply: newTokens.join('')
+  };
+
+  newState.branches.push(newBranch);
+  newState.activeBranchId = newBranchId;
+  newState.input.replyTokens = [...newBranch.replyTokens];
+  newState.input.assistantReply = newBranch.assistantReply;
+
+  return newState;
+}
+
+/**
+ * Switches to a specific branch and updates main state.
+ */
+export function switchBranch(state, branchId) {
+  const newState = JSON.parse(JSON.stringify(state));
+  if (!Array.isArray(newState.branches)) newState.branches = [];
+
+  syncActiveBranchSnapshot(newState);
+
+  const branch = newState.branches.find(b => b.id === branchId);
+  if (branch) {
+    newState.activeBranchId = branchId;
+    newState.input.replyTokens = [...branch.replyTokens];
+    newState.input.assistantReply = branch.assistantReply;
+  }
+  return newState;
+}
+
+/**
+ * Deletes a branch safely, always keeping at least 1 branch.
+ */
+export function deleteBranch(state, branchId) {
+  const newState = JSON.parse(JSON.stringify(state));
+  if (!Array.isArray(newState.branches) || newState.branches.length <= 1) {
+    return newState;
+  }
+
+  syncActiveBranchSnapshot(newState);
+  newState.branches = newState.branches.filter(b => b.id !== branchId);
+
+  if (newState.activeBranchId === branchId || !newState.branches.find(b => b.id === newState.activeBranchId)) {
+    const next = newState.branches[0];
+    newState.activeBranchId = next.id;
+    newState.input.replyTokens = [...next.replyTokens];
+    newState.input.assistantReply = next.assistantReply;
+  }
+
+  return newState;
 }

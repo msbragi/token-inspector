@@ -3,6 +3,69 @@
  */
 
 /**
+ * Computes Shannon entropy (in bits) and perplexity from a probability array.
+ * @param {number[]} probs - Array of probabilities (must sum to ~1.0, or be empty/greedy).
+ * @returns {{entropy: number, perplexity: number}} Entropy in bits and perplexity (2^H).
+ */
+export function computeEntropyMetrics(probs) {
+  if (!Array.isArray(probs) || probs.length === 0) {
+    return { entropy: 0, perplexity: 0 };
+  }
+
+  let entropy = 0;
+  for (const p of probs) {
+    if (p > 0) {
+      entropy -= p * Math.log2(p);
+    }
+  }
+
+  entropy = Math.max(0, entropy);
+  const perplexity = entropy === 0 ? 1 : Math.pow(2, entropy);
+  return { entropy, perplexity };
+}
+
+/**
+ * Computes surprisal (-log2 p) for a single probability.
+ * @param {number|null|undefined} prob - Probability value.
+ * @returns {number} Surprisal in bits, or Infinity if prob is non-positive or invalid.
+ */
+export function computeSurprisal(prob) {
+  return (prob !== null && prob !== undefined && prob > 0) ? -Math.log2(prob) : Infinity;
+}
+
+/**
+ * Formats a token and its UTF-8 bytes as hex string with metadata.
+ * @param {string} token - The token string.
+ * @param {number[]|null|undefined} bytes - Optional explicit byte array (0..255). If invalid, uses TextEncoder on token.
+ * @returns {{hex: string, byteCount: number, charCount: number, isMultiByte: boolean}} Formatted byte info.
+ */
+export function formatBytesHex(token, bytes) {
+  const safeToken = typeof token === 'string' ? token : '';
+  let finalBytes;
+
+  if (Array.isArray(bytes) && bytes.length > 0 && bytes.every(b => Number.isInteger(b) && b >= 0 && b <= 255)) {
+    finalBytes = bytes;
+  } else {
+    const encoder = new TextEncoder();
+    finalBytes = Array.from(encoder.encode(safeToken));
+  }
+
+  const charCount = [...safeToken].length;
+  if (finalBytes.length === 0) {
+    return { hex: '', byteCount: 0, charCount, isMultiByte: false };
+  }
+
+  const hexParts = finalBytes.map(b => b.toString(16).padStart(2, '0').toUpperCase());
+
+  return {
+    hex: hexParts.join(' '),
+    byteCount: finalBytes.length,
+    charCount,
+    isMultiByte: finalBytes.length > charCount
+  };
+}
+
+/**
  * Computes the probability distribution and applies min-p filtering for two variants (A and B).
  * @param {Array<{token: string, logprob: number}>} topLogprobs - Raw top log probabilities from API.
  * @param {Object} params - Sampling parameters.
@@ -18,8 +81,11 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
       capturedMass: 0,
       tailMass: 1,
       maxProb: 0,
-      resultsA: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false },
-      resultsB: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false }
+      baseEntropy: 0,
+      basePerplexity: 0,
+      entropyIsLowerBound: false,
+      resultsA: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false, entropy: 0, perplexity: 0 },
+      resultsB: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false, entropy: 0, perplexity: 0 }
     };
   }
 
@@ -104,24 +170,42 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
     afterB: evalB.keptFlags[i] && evalB.keptSum > 0 ? t.prob / evalB.keptSum : null
   }));
 
+  const baseMetrics = computeEntropyMetrics(tempProbs);
+  const tokensWithSurprisal = tokens.map(t => ({
+    ...t,
+    surprisal: computeSurprisal(t.prob)
+  }));
+
+  const probsA = tokens.filter(t => t.afterA !== null).map(t => t.afterA);
+  const probsB = tokens.filter(t => t.afterB !== null).map(t => t.afterB);
+  const metricsA = computeEntropyMetrics(probsA);
+  const metricsB = computeEntropyMetrics(probsB);
+
   return {
-    tokens,
+    tokens: tokensWithSurprisal,
     capturedMass,
     tailMass,
     maxProb,
+    baseEntropy: baseMetrics.entropy,
+    basePerplexity: baseMetrics.perplexity,
+    entropyIsLowerBound: tailMass > 0.01,
     resultsA: {
       keptCount: evalA.keptCount,
       removedMass: evalA.removedMass,
       cutoffProb: evalA.cutoffProb,
       cutoffIndex: evalA.cutoffIndex,
-      truncatedByTopN: evalA.truncatedByTopN
+      truncatedByTopN: evalA.truncatedByTopN,
+      entropy: metricsA.entropy,
+      perplexity: metricsA.perplexity
     },
     resultsB: {
       keptCount: evalB.keptCount,
       removedMass: evalB.removedMass,
       cutoffProb: evalB.cutoffProb,
       cutoffIndex: evalB.cutoffIndex,
-      truncatedByTopN: evalB.truncatedByTopN
+      truncatedByTopN: evalB.truncatedByTopN,
+      entropy: metricsB.entropy,
+      perplexity: metricsB.perplexity
     }
   };
 }

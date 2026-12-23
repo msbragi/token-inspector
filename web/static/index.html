@@ -4,6 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Token Inspector / Predict</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('token-inspector-theme') || 'system';
+        if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -18,11 +26,40 @@
         </svg>
         <span class="brand-name">Token Inspector</span>
         <span class="brand-sep">/</span>
-        <span class="brand-sub">Predict</span>
-        <span class="version-pill">v0.3</span>
+        <div class="mode-switch" id="workspace-mode-toggle">
+          <button type="button" class="mode-btn active" data-mode="predict">Predict</button>
+          <button type="button" class="mode-btn" data-mode="compare">Compare</button>
+        </div>
+        <span class="version-pill">v0.4</span>
       </div>
 
-      <div class="connection-wrap">
+      <div class="topbar-right">
+        <div class="theme-wrap">
+          <button id="theme-toggle" type="button" class="model-pill theme-pill" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" title="Theme">
+            <span id="theme-active-icon" class="theme-icon" aria-hidden="true">◐</span>
+            <span id="theme-active-label">System</span>
+            <span class="caret">▾</span>
+          </button>
+          <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme selection">
+            <button type="button" class="theme-option active" data-theme-value="system" role="menuitemradio" aria-checked="true">
+              <span class="theme-icon" aria-hidden="true">◐</span>
+              <span>System</span>
+              <span class="theme-check">✓</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="light" role="menuitemradio" aria-checked="false">
+              <span class="theme-icon" aria-hidden="true">☀</span>
+              <span>Light</span>
+              <span class="theme-check">✓</span>
+            </button>
+            <button type="button" class="theme-option" data-theme-value="dark" role="menuitemradio" aria-checked="false">
+              <span class="theme-icon" aria-hidden="true">☾</span>
+              <span>Dark</span>
+              <span class="theme-check">✓</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="connection-wrap">
         <button id="settings-toggle" type="button" class="model-pill" aria-expanded="false" aria-controls="settings-popover">
           <span id="header-model-name">Connecting...</span>
           <span class="caret">▾</span>
@@ -70,8 +107,38 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
   </header>
+
+  <!-- Compare Workspace (hidden by default) -->
+  <main id="compare-workspace" class="compare-workspace hidden">
+    <div class="compare-inputs-grid">
+      <div class="card compare-input-card">
+        <div class="input-header">
+          <span class="card-label">Prompt A</span>
+          <button type="button" id="clear-prompt-a-btn" class="link-btn" aria-label="Clear prompt A">Clear</button>
+        </div>
+        <textarea id="prompt-a-input" class="prompt-textarea" placeholder="Type or paste Prompt A here..." rows="4"></textarea>
+      </div>
+
+      <div class="card compare-input-card">
+        <div class="input-header">
+          <span class="card-label">Prompt B</span>
+          <div class="compare-header-actions">
+            <button type="button" id="copy-a-to-b-btn" class="link-btn">Copy A → B</button>
+            <button type="button" id="clear-prompt-b-btn" class="link-btn" aria-label="Clear prompt B">Clear</button>
+          </div>
+        </div>
+        <textarea id="prompt-b-input" class="prompt-textarea" placeholder="Type or paste Prompt B here..." rows="4"></textarea>
+      </div>
+    </div>
+
+    <div class="card compare-action-card">
+      <button type="button" id="compare-btn" class="btn-primary">Compare Prompts</button>
+      <span id="compare-status" class="compare-status">Enter two prompts (or tweak a single word / trailing space) to compare next-token probabilities.</span>
+    </div>
+  </main>
 
   <main class="workspace">
     <!-- Left Column -->
@@ -99,6 +166,7 @@
             <label for="assistant-reply">Assistant reply so far <span id="prefill-badge" class="prefill-badge hidden">prefill off</span></label>
             <button id="undo-token" type="button" class="link-btn">Undo token</button>
           </div>
+          <div id="branch-bar" class="branch-bar hidden"></div>
           <textarea id="assistant-reply" rows="4" placeholder="Optional prefix to continue from..."></textarea>
         </div>
 
@@ -243,14 +311,26 @@
             <strong id="continuations-title">Continuations</strong>
             <span id="continuations-cut-summary" class="cont-cut-badge hidden"></span>
           </div>
-          <button id="clear-continuations" type="button" class="link-btn">Hide</button>
+          <div class="cont-head-right">
+            <div class="seq-mode-toggle" id="cont-view-mode">
+              <button type="button" class="seq-mode-btn active" data-mode="plain">Plain</button>
+              <button type="button" class="seq-mode-btn" data-mode="heatmap">Heatmap</button>
+              <button type="button" class="seq-mode-btn" data-mode="bpe">BPE</button>
+            </div>
+            <button id="clear-continuations" type="button" class="link-btn">Hide</button>
+          </div>
         </div>
-        <div id="continuations-list" class="continuations-list"></div>
+        <div id="continuations-list" class="continuations-list" data-view-mode="plain"></div>
       </div>
 
       <div id="sequence-panel" class="sequence-panel hidden">
         <div class="continuations-panel-head">
           <strong id="sequence-title">Generated sequence (click any token to inspect)</strong>
+          <div class="seq-mode-toggle" id="seq-view-mode">
+            <button type="button" class="seq-mode-btn active" data-mode="plain">Plain</button>
+            <button type="button" class="seq-mode-btn" data-mode="heatmap">Heatmap</button>
+            <button type="button" class="seq-mode-btn" data-mode="bpe">BPE</button>
+          </div>
           <button id="clear-sequence" type="button" class="link-btn">Hide</button>
         </div>
         <div id="sequence-chips" class="sequence-chips"></div>
@@ -265,6 +345,22 @@
           <option value="kept-b">Kept by B</option>
           <option value="diff-b-a">Diff B − A</option>
         </select>
+        <button id="chart-toggle" type="button" class="btn-secondary btn-sm">Chart</button>
+      </div>
+
+      <div id="dist-chart-panel" class="dist-chart-panel hidden">
+        <div class="dist-chart-header">
+          <div class="dist-chart-scale-toggle">
+            <button type="button" class="seq-mode-btn active" data-scale="linear">Lin</button>
+            <button type="button" class="seq-mode-btn" data-scale="log">Log</button>
+          </div>
+          <div class="dist-chart-roll-buttons">
+            <button id="roll-a" type="button" class="btn-soft-a btn-sm">Roll 100× A</button>
+            <button id="roll-b" type="button" class="btn-soft-b btn-sm">Roll 100× B</button>
+          </div>
+        </div>
+        <div id="dist-chart-svg" class="dist-chart-svg"></div>
+        <div id="roll-summary" class="roll-summary hidden"></div>
       </div>
 
       <div id="mass-summary" class="mass-summary">Top 0 tokens · 0.00% mass captured</div>
@@ -280,11 +376,12 @@
               <th class="col-rel">Relative</th>
               <th class="col-after-a">After A</th>
               <th class="col-after-b">After B</th>
+              <th class="col-fork"></th>
             </tr>
           </thead>
           <tbody id="token-tbody">
             <tr>
-              <td colspan="6" class="empty-cell">Waiting for model response...</td>
+              <td colspan="7" class="empty-cell">Waiting for model response...</td>
             </tr>
           </tbody>
         </table>

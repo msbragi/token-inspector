@@ -426,10 +426,17 @@ export async function streamContinuation(config, input, params, onDelta, signal,
           return;
         }
         const choice = line.payload?.choices?.[0];
-        const deltaText = choice?.delta?.content ?? choice?.text ?? '';
+        const deltaContent = choice?.delta?.content ?? choice?.text ?? '';
+        const deltaReasoning = choice?.delta?.reasoning_content;
         const logprobEntry = choice?.logprobs?.content?.[0] || null;
-        if (deltaText) {
-          onDelta(deltaText, logprobEntry);
+
+        // Handle reasoning content (DeepSeek-R1 style)
+        if (deltaReasoning !== undefined && deltaReasoning !== null) {
+          onDelta(deltaReasoning, logprobEntry, true);
+        }
+        // Handle regular content
+        if (deltaContent) {
+          onDelta(deltaContent, logprobEntry, false);
         }
       }
     }

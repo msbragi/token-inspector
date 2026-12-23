@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
-import { computeSamplingComparison, sampleToken, formatToken } from '../web/static/js/sampling.js';
+import { computeSamplingComparison, sampleToken, formatToken, computeEntropyMetrics, computeSurprisal, formatBytesHex } from '../web/static/js/sampling.js';
 
 test('computeSamplingComparison handles empty and invalid inputs', () => {
   const empty = computeSamplingComparison([], { temperature: 1 });
@@ -89,4 +89,66 @@ test('shared topP filters both A and B', () => {
   assert.strictEqual(res.resultsB.keptCount, 2);
   assert.strictEqual(res.tokens[2].afterA, null);
   assert.strictEqual(res.tokens[2].afterB, null);
+});
+
+test('computeEntropyMetrics handles uniform, greedy, and empty distributions', () => {
+  const u2 = computeEntropyMetrics([0.5, 0.5]);
+  assert.ok(Math.abs(u2.entropy - 1) < 1e-9);
+  assert.ok(Math.abs(u2.perplexity - 2) < 1e-9);
+
+  const u4 = computeEntropyMetrics([0.25, 0.25, 0.25, 0.25]);
+  assert.ok(Math.abs(u4.entropy - 2) < 1e-9);
+  assert.ok(Math.abs(u4.perplexity - 4) < 1e-9);
+
+  const greedy = computeEntropyMetrics([1, 0, 0]);
+  assert.strictEqual(greedy.entropy, 0);
+  assert.strictEqual(greedy.perplexity, 1);
+
+  const empty = computeEntropyMetrics([]);
+  assert.strictEqual(empty.entropy, 0);
+  assert.strictEqual(empty.perplexity, 0);
+});
+
+test('computeSurprisal handles valid and invalid probabilities', () => {
+  assert.ok(Math.abs(computeSurprisal(0.5) - 1) < 1e-9);
+  assert.ok(Math.abs(computeSurprisal(0.25) - 2) < 1e-9);
+  assert.strictEqual(computeSurprisal(0), Infinity);
+  assert.strictEqual(computeSurprisal(null), Infinity);
+});
+
+test('formatBytesHex handles ASCII, Italian accented, emoji, and explicit bytes', () => {
+  const ascii = formatBytesHex('A');
+  assert.strictEqual(ascii.hex, '41');
+  assert.strictEqual(ascii.byteCount, 1);
+  assert.strictEqual(ascii.isMultiByte, false);
+
+  const accented = formatBytesHex('è');
+  assert.strictEqual(accented.hex, 'C3 A8');
+  assert.strictEqual(accented.byteCount, 2);
+  assert.strictEqual(accented.charCount, 1);
+  assert.strictEqual(accented.isMultiByte, true);
+
+  const emoji = formatBytesHex('😀');
+  assert.strictEqual(emoji.byteCount, 4);
+  assert.strictEqual(emoji.charCount, 1);
+  assert.strictEqual(emoji.isMultiByte, true);
+
+  const explicit = formatBytesHex('x', [0xC3, 0xA0]);
+  assert.strictEqual(explicit.hex, 'C3 A0');
+  assert.strictEqual(explicit.byteCount, 2);
+});
+
+test('computeSamplingComparison returns entropy, perplexity, and surprisal', () => {
+  const input = [
+    { token: 'A', logprob: Math.log(0.4) },
+    { token: 'B', logprob: Math.log(0.3) },
+    { token: 'C', logprob: Math.log(0.2) },
+    { token: 'D', logprob: Math.log(0.1) }
+  ];
+  const res = computeSamplingComparison(input, { temperature: 1, minPA: 0.5, minPB: 0.1 });
+  assert.ok(res.baseEntropy > 1.8 && res.baseEntropy < 1.9);
+  assert.ok(res.basePerplexity > 3.5);
+  assert.strictEqual(res.entropyIsLowerBound, false);
+  assert.ok(res.resultsA.entropy < res.resultsB.entropy);
+  assert.ok(Math.abs(res.tokens[0].surprisal - (-Math.log2(0.4))) < 1e-6);
 });
