@@ -1,4 +1,4 @@
-# Guida per Neofiti a Token Inspector (v0.4)
+# Guida per Neofiti a Token Inspector (v0.2)
 
 🇬🇧 [English](guide.md) | 🇮🇹 **Italiano**
 
