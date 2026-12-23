@@ -1,0 +1,24 @@
+# Build outputs & binaries
+bin/
+dist/
+*.exe
+*.test
+coverage.out
+
+# Local configuration & secrets
+config.json
+.env
+.env.*
+
+# Internal planning docs
+docs/
+
+# Dependencies & logs
+node_modules/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

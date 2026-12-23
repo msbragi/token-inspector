@@ -1,0 +1,55 @@
+{
+  // Profile loaded automatically on startup
+  "active_profile": "llamacpp-local",
+
+  // Global defaults shared across all engines
+  "defaults": {
+    "top_logprobs": 20,
+    "temperature": 1.0,
+    "min_p_a": 0.05,
+    "min_p_b": 0.005,
+    "continuations": 4,
+    "max_new_tokens": 64
+  },
+
+  // Inference engine profiles (exposed as a simple dropdown in the UI)
+  "profiles": {
+    "llamacpp-local": {
+      "label": "llama.cpp (Local)",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "default_model": "",
+      "use_proxy": true,
+      "assistant_prefill": true,
+      "raw_completions": true,
+      /* Extra fields merged into /chat/completions requests when prefilling */
+      "extra_body": {
+        "continue_final_message": true,
+        "add_generation_prompt": false,
+        "top_k": 0,
+        "samplers": ["temperature", "top_p", "min_p"]
+      }
+    },
+    "vllm-local": {
+      "label": "vLLM (Local)",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "default_model": "",
+      "use_proxy": true,
+      "assistant_prefill": true,
+      "raw_completions": true,
+      "extra_body": {
+        "continue_final_message": true,
+        "add_generation_prompt": false
+      }
+    },
+    "openai-compat": {
+      "label": "OpenAI-Compatible (No Prefill)",
+      "base_url": "http://127.0.0.1:8082/v1",
+      "default_model": "",
+      "use_proxy": true,
+      // false => Run uses single-pass "Generate & Inspect" (coherent turn with per-token logprobs)
+      "assistant_prefill": false,
+      // false => disables "Raw completion" (/v1/completions) option in UI
+      "raw_completions": false
+    }
+  }
+}

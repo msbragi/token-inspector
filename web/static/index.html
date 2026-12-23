@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Token Inspector / Predict</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="12" width="3.5" height="9" rx="1" fill="#4f46e5" />
+          <rect x="7.5" y="7" width="3.5" height="14" rx="1" fill="#4f46e5" />
+          <rect x="13" y="10" width="3.5" height="11" rx="1" fill="#6366f1" />
+          <path d="M19 3l.8 2.2L22 6l-2.2.8L19 9l-.8-2.2L16 6l2.2-.8L19 3z" fill="#4f46e5" />
+        </svg>
+        <span class="brand-name">Token Inspector</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-sub">Predict</span>
+        <span class="version-pill">v0.3</span>
+      </div>
+
+      <div class="connection-wrap">
+        <button id="settings-toggle" type="button" class="model-pill" aria-expanded="false" aria-controls="settings-popover">
+          <span id="header-model-name">Connecting...</span>
+          <span class="caret">▾</span>
+        </button>
+
+        <div id="settings-popover" class="settings-popover hidden" role="dialog" aria-label="Connection settings">
+          <div class="popover-header">
+            <strong>Inference Server</strong>
+            <button id="settings-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          <div class="popover-body">
+            <label class="field">
+              <span>Profile</span>
+              <select id="profile-select"></select>
+            </label>
+            <label class="field">
+              <span>Base URL (OpenAI-compatible)</span>
+              <input id="base-url" type="url" placeholder="http://127.0.0.1:8080/v1" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>API Key <small>(optional)</small></span>
+              <input id="api-key" type="password" placeholder="Leave blank for local server" autocomplete="off" />
+            </label>
+            <div class="field-row">
+              <label class="field flex-1">
+                <span>Model</span>
+                <select id="model-select"></select>
+              </label>
+              <button id="refresh-models" type="button" class="btn-secondary btn-sm">Refresh</button>
+            </div>
+            <div class="field-row">
+              <label class="field flex-1">
+                <span>Top logprobs</span>
+                <input id="top-logprobs" type="number" min="1" max="100" step="1" />
+              </label>
+              <label class="checkbox-field">
+                <input id="use-proxy" type="checkbox" />
+                <span>Use local proxy</span>
+              </label>
+            </div>
+            <div id="settings-status" class="settings-status"></div>
+          </div>
+          <div class="popover-footer">
+            <button id="settings-apply" type="button" class="btn-primary btn-sm">Apply &amp; Inspect</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Column -->
+    <div class="col-left">
+      <section class="card" aria-labelledby="input-heading">
+        <div class="card-header">
+          <h2 id="input-heading">Input</h2>
+          <select id="input-mode" class="select-sm" aria-label="Input mode">
+            <option value="chat-prefill">Chat · assistant prefill</option>
+            <option value="chat-direct">Chat · direct reply</option>
+            <option value="raw">Raw completion</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label-row">
+            <label for="user-prompt">User prompt</label>
+            <button id="clear-both" type="button" class="link-btn">Clear both</button>
+          </div>
+          <textarea id="user-prompt" rows="4" placeholder="Enter your prompt..."></textarea>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label-row">
+            <label for="assistant-reply">Assistant reply so far <span id="prefill-badge" class="prefill-badge hidden">prefill off</span></label>
+            <button id="undo-token" type="button" class="link-btn">Undo token</button>
+          </div>
+          <textarea id="assistant-reply" rows="4" placeholder="Optional prefix to continue from..."></textarea>
+        </div>
+
+        <p id="mode-hint" class="helper-text">
+          Assistant prefill continues directly from your reply prefix via /chat/completions.
+        </p>
+
+        <div class="action-bar">
+          <div class="action-left">
+            <button id="sample-one" type="button" class="btn-primary">Sample one</button>
+            <button id="run-toggle" type="button" class="btn-secondary">▶ Run</button>
+          </div>
+          <button id="clear-reply" type="button" class="link-btn">Clear reply</button>
+        </div>
+
+        <details class="model-input-details">
+          <summary>
+            <span>Model input</span>
+            <span id="token-usage-summary" class="muted">· —</span>
+          </summary>
+          <pre id="model-input-json" class="payload-pre">{}</pre>
+        </details>
+      </section>
+
+      <section class="card" aria-labelledby="sampling-heading">
+        <div class="card-header">
+          <h2 id="sampling-heading">Sampling</h2>
+          <button id="reset-sampling" type="button" class="link-btn">Reset</button>
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label"><strong>Temperature</strong></div>
+          <input id="temp-slider" type="range" min="0" max="3" step="0.05" class="slider slider-neutral" />
+          <input id="temp-input" type="number" min="0" max="5" step="0.05" class="num-input" aria-label="Temperature" />
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label"><strong>Top-p</strong></div>
+          <input id="topp-slider" type="range" min="0.05" max="1" step="0.05" class="slider slider-neutral" />
+          <input id="topp-input" type="number" min="0.01" max="1" step="0.05" class="num-input" aria-label="Top-p" />
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label">
+            <span class="badge badge-a">A</span>
+            <span class="label-a">Min-p</span>
+          </div>
+          <input id="minpa-slider" type="range" min="0" max="1" step="0.001" class="slider slider-a" />
+          <input id="minpa-input" type="number" min="0" max="1" step="0.005" class="num-input" aria-label="Min-p A" />
+        </div>
+
+        <div class="slider-row">
+          <div class="slider-label">
+            <span class="badge badge-b">B</span>
+            <span class="label-b">Min-p</span>
+          </div>
+          <input id="minpb-slider" type="range" min="0" max="1" step="0.001" class="slider slider-b" />
+          <input id="minpb-input" type="number" min="0" max="1" step="0.005" class="num-input" aria-label="Min-p B" />
+        </div>
+
+        <p class="helper-text sampling-note">
+          Min-p keeps tokens whose probability is at least this fraction of the leader's.
+          <strong>Sample one</strong> and <strong>Run</strong> use <strong>A</strong>.
+        </p>
+      </section>
+    </div>
+
+    <!-- Right Column -->
+    <section class="card col-right" aria-labelledby="next-token-heading">
+      <div class="card-header">
+        <h2 id="next-token-heading">Next token</h2>
+        <div id="live-status" class="live-status">
+          <span class="status-dot"></span>
+          <span id="live-status-text">Idle</span>
+        </div>
+      </div>
+
+      <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+      <!-- Comparison Summary Cards A vs B -->
+      <div class="compare-grid">
+        <div class="compare-card compare-card-a">
+          <div class="compare-top">
+            <div class="compare-title">
+              <span class="badge badge-a">A</span>
+              <span id="card-a-minp" class="compare-param param-a">min-p 0.05</span>
+            </div>
+            <div id="card-a-kept" class="kept-count kept-a">0 kept</div>
+          </div>
+          <div class="progress-track">
+            <div id="card-a-bar" class="progress-fill fill-a" style="width: 0%"></div>
+          </div>
+          <div class="compare-meta">
+            <span id="card-a-meta">—</span>
+            <span id="card-a-trunc" class="ratio-pill hidden"></span>
+          </div>
+        </div>
+
+        <div class="compare-card compare-card-b">
+          <div class="compare-top">
+            <div class="compare-title">
+              <span class="badge badge-b">B</span>
+              <span id="card-b-minp" class="compare-param param-b">min-p 0.005</span>
+            </div>
+            <div id="card-b-kept" class="kept-count kept-b">0 kept</div>
+          </div>
+          <div class="progress-track">
+            <div id="card-b-bar" class="progress-fill fill-b" style="width: 0%"></div>
+          </div>
+          <div class="compare-meta">
+            <span id="card-b-meta">—</span>
+            <span id="card-b-trunc" class="ratio-pill hidden"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Continuations Controls -->
+      <div class="continuations-bar">
+        <label class="inline-field">
+          <span>Continuations</span>
+          <select id="cont-count" class="select-sm">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4" selected>4</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span>Max new tokens</span>
+          <input id="cont-max-tokens" type="number" min="1" max="512" value="64" class="num-input num-sm" />
+        </label>
+        <div class="cont-buttons">
+          <button id="generate-a" type="button" class="btn-soft-a">Generate A</button>
+          <button id="generate-b" type="button" class="btn-soft-b">Generate B</button>
+          <button id="stop-cont" type="button" class="btn-danger-sm hidden">Stop</button>
+        </div>
+      </div>
+
+      <div id="continuations-panel" class="continuations-panel hidden">
+        <div class="continuations-panel-head">
+          <div class="cont-head-left">
+            <strong id="continuations-title">Continuations</strong>
+            <span id="continuations-cut-summary" class="cont-cut-badge hidden"></span>
+          </div>
+          <button id="clear-continuations" type="button" class="link-btn">Hide</button>
+        </div>
+        <div id="continuations-list" class="continuations-list"></div>
+      </div>
+
+      <div id="sequence-panel" class="sequence-panel hidden">
+        <div class="continuations-panel-head">
+          <strong id="sequence-title">Generated sequence (click any token to inspect)</strong>
+          <button id="clear-sequence" type="button" class="link-btn">Hide</button>
+        </div>
+        <div id="sequence-chips" class="sequence-chips"></div>
+      </div>
+
+      <!-- Search & Filter Bar -->
+      <div class="filter-bar">
+        <input id="token-search" type="search" placeholder="Find a token..." class="search-input" />
+        <select id="token-filter" class="select-sm" aria-label="Filter tokens">
+          <option value="all">All tokens</option>
+          <option value="kept-a">Kept by A</option>
+          <option value="kept-b">Kept by B</option>
+          <option value="diff-b-a">Diff B − A</option>
+        </select>
+      </div>
+
+      <div id="mass-summary" class="mass-summary">Top 0 tokens · 0.00% mass captured</div>
+
+      <!-- Token Probability Table -->
+      <div class="table-wrap">
+        <table class="token-table">
+          <thead>
+            <tr>
+              <th class="col-rank">#</th>
+              <th class="col-token">Token</th>
+              <th class="col-prob">Probability</th>
+              <th class="col-rel">Relative</th>
+              <th class="col-after-a">After A</th>
+              <th class="col-after-b">After B</th>
+            </tr>
+          </thead>
+          <tbody id="token-tbody">
+            <tr>
+              <td colspan="6" class="empty-cell">Waiting for model response...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="load-more-wrap" class="load-more-wrap hidden">
+        <button id="load-more-tokens" type="button" class="btn-secondary btn-sm">Load more tokens</button>
+      </div>
+
+      <p class="table-footer-hint">
+        Click a token to append it, even below a cutoff. <code>·</code> is a space, <code>↵</code> a newline. A dash means the token was removed.
+      </p>
+    </section>
+  </main>
+
+  <div id="token-popover" class="token-popover hidden" role="tooltip"></div>
+
+  <script type="module" src="./js/ui.js"></script>
+</body>
+</html>
