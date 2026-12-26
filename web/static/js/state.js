@@ -129,6 +129,22 @@ export function filterTokens(tokens, { query, view }) {
 // Persistence (localStorage safe wrapper)
 
 const STORAGE_KEY = 'token-inspector-state';
+let persistenceEnabled = true;
+
+/**
+ * Enables or disables writing state to localStorage (used by guided tours
+ * so a page refresh always restores the user's original session).
+ */
+export function setPersistenceEnabled(enabled) {
+  persistenceEnabled = Boolean(enabled);
+}
+
+/**
+ * Returns whether state persistence to localStorage is currently enabled.
+ */
+export function isPersistenceEnabled() {
+  return persistenceEnabled;
+}
 
 /**
  * Loads state from localStorage or returns a fresh default state.
@@ -152,6 +168,7 @@ export function loadState() {
  * Saves the current state to localStorage.
  */
 export function saveState(state) {
+  if (!persistenceEnabled) return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch (e) {

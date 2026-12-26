@@ -81,11 +81,13 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
       capturedMass: 0,
       tailMass: 1,
       maxProb: 0,
+      topPOutOfRange: false,
+      tempTailUncertain: false,
       baseEntropy: 0,
       basePerplexity: 0,
       entropyIsLowerBound: false,
-      resultsA: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false, entropy: 0, perplexity: 0 },
-      resultsB: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false, entropy: 0, perplexity: 0 }
+      resultsA: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false, topPOutOfRange: false, isApproximate: false, entropy: 0, perplexity: 0 },
+      resultsB: { keptCount: 0, removedMass: 1, cutoffProb: 0, cutoffIndex: null, truncatedByTopN: false, topPOutOfRange: false, isApproximate: false, entropy: 0, perplexity: 0 }
     };
   }
 
@@ -120,6 +122,9 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
 
   // Shared top-p (nucleus) mask: keep top-1 plus tokens while cumulative prob before token < topP
   const clampedTopP = Math.max(0, Math.min(1, topP));
+  const topPOutOfRange = clampedTopP < 1 && tailMass > 0.0001 && capturedMass < clampedTopP;
+  const tempTailUncertain = temperature > 1 && tailMass > 0.01;
+
   let cumProb = 0;
   const keptByTopP = baseTokens.map((t, i) => {
     const ok = clampedTopP >= 1 || i === 0 || cumProb < clampedTopP;
@@ -147,6 +152,7 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
       lastToken.relative >= minP &&
       minP > 0 &&
       tailMass > 0.0001;
+    const isApproximate = truncatedByTopN || topPOutOfRange || tempTailUncertain;
 
     return {
       keptFlags,
@@ -155,7 +161,9 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
       removedMass: Math.max(0, Math.min(1, 1 - keptSum)),
       cutoffProb: maxProb * minP,
       cutoffIndex,
-      truncatedByTopN
+      truncatedByTopN,
+      topPOutOfRange,
+      isApproximate
     };
   };
 
@@ -186,6 +194,8 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
     capturedMass,
     tailMass,
     maxProb,
+    topPOutOfRange,
+    tempTailUncertain,
     baseEntropy: baseMetrics.entropy,
     basePerplexity: baseMetrics.perplexity,
     entropyIsLowerBound: tailMass > 0.01,
@@ -195,6 +205,8 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
       cutoffProb: evalA.cutoffProb,
       cutoffIndex: evalA.cutoffIndex,
       truncatedByTopN: evalA.truncatedByTopN,
+      topPOutOfRange: evalA.topPOutOfRange,
+      isApproximate: evalA.isApproximate,
       entropy: metricsA.entropy,
       perplexity: metricsA.perplexity
     },
@@ -204,6 +216,8 @@ export function computeSamplingComparison(topLogprobs, { temperature = 1.0, topP
       cutoffProb: evalB.cutoffProb,
       cutoffIndex: evalB.cutoffIndex,
       truncatedByTopN: evalB.truncatedByTopN,
+      topPOutOfRange: evalB.topPOutOfRange,
+      isApproximate: evalB.isApproximate,
       entropy: metricsB.entropy,
       perplexity: metricsB.perplexity
     }

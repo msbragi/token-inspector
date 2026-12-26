@@ -1,4 +1,5 @@
 import { computeSamplingComparison, sampleToken, formatToken, computeSurprisal, formatBytesHex } from './sampling.js';
+import { initTour } from './tour-ui.js';
 import { fetchConfig, fetchModels, inspectNextToken, generateAndInspect, streamContinuation } from './api.js';
 import { buildDistributionChartSvg, runMonteCarloRoll } from './chart.js';
 import { computePromptDiff } from './diff.js';
@@ -605,16 +606,17 @@ function syncControlsFromState() {
   el.tokenFilter.value = state.filter.view;
 }
 
-function renderRatioPill(pillEl, keptCount, fetchedCount, truncated, totalClass) {
+function renderRatioPill(pillEl, result, fetchedCount, capturedMass, tempTailUncertain, totalClass) {
   pillEl.innerHTML = '';
   if (!fetchedCount) {
     pillEl.classList.add('hidden');
     return;
   }
   pillEl.classList.remove('hidden');
+  const { keptCount, truncatedByTopN, topPOutOfRange, isApproximate } = result;
   const numSpan = document.createElement('span');
-  numSpan.className = truncated ? 'ratio-warn' : 'ratio-ok';
-  numSpan.textContent = truncated ? `${keptCount}+` : String(keptCount);
+  numSpan.className = (truncatedByTopN || topPOutOfRange) ? 'ratio-warn' : 'ratio-ok';
+  numSpan.textContent = (truncatedByTopN || topPOutOfRange) ? `${keptCount}+` : String(keptCount);
 
   const sep = document.createTextNode(' / ');
 
@@ -622,29 +624,51 @@ function renderRatioPill(pillEl, keptCount, fetchedCount, truncated, totalClass)
   totSpan.className = totalClass;
   totSpan.textContent = modelVocabSize ? modelVocabSize.toLocaleString() : `top-${fetchedCount}`;
 
-  pillEl.title = truncated
-    ? `At least ${keptCount} tokens pass the cutoff (reached top-${fetchedCount} window). Click Load more below to fetch more.`
-    : `${keptCount} kept out of ${fetchedCount} inspected tokens${modelVocabSize ? ` (${modelVocabSize.toLocaleString()} vocab)` : ''}.`;
   pillEl.append(numSpan, sep, totSpan);
+
+  const reasons = [];
+  if (topPOutOfRange) {
+    reasons.push(`requested top-p (${state.sampling.topP}) exceeds T=1 observed coverage (${fmtPct(capturedMass)})`);
+  }
+  if (truncatedByTopN) {
+    reasons.push(`min-p cutoff falls beyond the top-${fetchedCount} returned candidates`);
+  }
+  if (tempTailUncertain) {
+    reasons.push(`T > 1 increases unobserved tail mass (${fmtPct(1 - capturedMass)} missing at T=1); bars are re-normalized over the observed slice only`);
+  }
+
+  if (isApproximate) {
+    const tip = `Approximate recalculation: ${reasons.join('; ')}. Increase Top logprobs (50–100+ on llama.cpp / vLLM) for higher accuracy.`;
+    const badge = document.createElement('span');
+    badge.className = 'approx-pill approx-pill-right';
+    badge.tabIndex = 0;
+    badge.textContent = topPOutOfRange ? 'top-p > cov' : '≈ slice';
+    badge.dataset.tip = tip;
+    badge.setAttribute('aria-label', tip);
+    pillEl.appendChild(badge);
+    pillEl.removeAttribute('title');
+  } else {
+    pillEl.title = `${keptCount} kept out of ${fetchedCount} inspected tokens${modelVocabSize ? ` (${modelVocabSize.toLocaleString()} vocab)` : ''}.`;
+  }
 }
 
 function renderComparison() {
   lastComparison = computeSamplingComparison(lastTopLogprobs, state.sampling);
-  const { tokens, capturedMass, resultsA, resultsB } = lastComparison;
+  const { tokens, capturedMass, topPOutOfRange, tempTailUncertain, resultsA, resultsB } = lastComparison;
 
   // Card A
   el.cardAMinP.textContent = `min-p ${state.sampling.minPA}`;
-  el.cardAKept.textContent = `${resultsA.keptCount}${resultsA.truncatedByTopN ? '+' : ''} kept`;
+  el.cardAKept.textContent = `${resultsA.keptCount}${(resultsA.truncatedByTopN || resultsA.topPOutOfRange) ? '+' : ''} kept`;
   el.cardABar.style.width = `${Math.max(0, Math.min(100, (1 - resultsA.removedMass) * 100)).toFixed(1)}%`;
   el.cardAMeta.textContent = `${fmtPct(resultsA.removedMass)} probability removed · ${fmtPct(resultsA.cutoffProb)} cutoff`;
-  renderRatioPill(el.cardATrunc, resultsA.keptCount, tokens.length, resultsA.truncatedByTopN, 'ratio-total-a');
+  renderRatioPill(el.cardATrunc, resultsA, tokens.length, capturedMass, tempTailUncertain, 'ratio-total-a');
 
   // Card B
   el.cardBMinP.textContent = `min-p ${state.sampling.minPB}`;
-  el.cardBKept.textContent = `${resultsB.keptCount}${resultsB.truncatedByTopN ? '+' : ''} kept`;
+  el.cardBKept.textContent = `${resultsB.keptCount}${(resultsB.truncatedByTopN || resultsB.topPOutOfRange) ? '+' : ''} kept`;
   el.cardBBar.style.width = `${Math.max(0, Math.min(100, (1 - resultsB.removedMass) * 100)).toFixed(1)}%`;
   el.cardBMeta.textContent = `${fmtPct(resultsB.removedMass)} probability removed · ${fmtPct(resultsB.cutoffProb)} cutoff`;
-  renderRatioPill(el.cardBTrunc, resultsB.keptCount, tokens.length, resultsB.truncatedByTopN, 'ratio-total-b');
+  renderRatioPill(el.cardBTrunc, resultsB, tokens.length, capturedMass, tempTailUncertain, 'ratio-total-b');
 
   el.massSummary.textContent = `Top ${tokens.length} tokens · ${fmtPct(capturedMass)} mass captured (T=1 base)`;
 
@@ -662,6 +686,17 @@ function renderComparison() {
     infoTip.setAttribute('aria-label', tipText);
     infoTip.dataset.tip = tipText;
     el.massSummary.appendChild(infoTip);
+
+    if (topPOutOfRange || tempTailUncertain) {
+      const approxTip = 'OpenAI-compatible APIs return a truncated top-K list. With T > 1 or top-p above captured T=1 mass, After A / After B are re-normalized over the observed slice only. Raise Top logprobs in Inference Server for fuller coverage.';
+      const approxTag = document.createElement('span');
+      approxTag.className = 'approx-pill';
+      approxTag.tabIndex = 0;
+      approxTag.textContent = topPOutOfRange ? '≈ top-p exceeds coverage' : '≈ observed slice (T>1)';
+      approxTag.dataset.tip = approxTip;
+      approxTag.setAttribute('aria-label', approxTip);
+      el.massSummary.appendChild(approxTag);
+    }
 
     const aMetrics = lastComparison.resultsA;
     const bMetrics = lastComparison.resultsB;
@@ -1942,6 +1977,7 @@ function initThemeSwitcher() {
 
 // Boot
 initThemeSwitcher();
+initTour();
 syncControlsFromState();
 renderBranchBar();
 renderComparison();

@@ -152,3 +152,38 @@ test('computeSamplingComparison returns entropy, perplexity, and surprisal', () 
   assert.ok(res.resultsA.entropy < res.resultsB.entropy);
   assert.ok(Math.abs(res.tokens[0].surprisal - (-Math.log2(0.4))) < 1e-6);
 });
+
+test('flags topPOutOfRange and tempTailUncertain on truncated distributions', () => {
+  // Captured T=1 mass = 0.70 (tailMass = 0.30)
+  const truncated = [
+    { token: 'A', logprob: Math.log(0.4) },
+    { token: 'B', logprob: Math.log(0.2) },
+    { token: 'C', logprob: Math.log(0.1) }
+  ];
+
+  const topPExceeds = computeSamplingComparison(truncated, { temperature: 1.0, topP: 0.9, minPA: 0.5, minPB: 0.1 });
+  assert.strictEqual(topPExceeds.topPOutOfRange, true);
+  assert.strictEqual(topPExceeds.tempTailUncertain, false);
+  assert.strictEqual(topPExceeds.resultsA.isApproximate, true);
+  assert.strictEqual(topPExceeds.resultsB.isApproximate, true);
+
+  const topPWithin = computeSamplingComparison(truncated, { temperature: 1.0, topP: 0.5, minPA: 0.5, minPB: 0.5 });
+  assert.strictEqual(topPWithin.topPOutOfRange, false);
+  assert.strictEqual(topPWithin.tempTailUncertain, false);
+  assert.strictEqual(topPWithin.resultsA.isApproximate, false);
+
+  const highTemp = computeSamplingComparison(truncated, { temperature: 1.5, topP: 1.0, minPA: 0.9, minPB: 0.9 });
+  assert.strictEqual(highTemp.topPOutOfRange, false);
+  assert.strictEqual(highTemp.tempTailUncertain, true);
+  assert.strictEqual(highTemp.resultsA.isApproximate, true);
+
+  // Full coverage (tailMass = 0) should not flag approximation even at T > 1
+  const full = [
+    { token: 'A', logprob: Math.log(0.6) },
+    { token: 'B', logprob: Math.log(0.4) }
+  ];
+  const fullHighTemp = computeSamplingComparison(full, { temperature: 1.5, topP: 0.9, minPA: 0.1, minPB: 0.1 });
+  assert.strictEqual(fullHighTemp.topPOutOfRange, false);
+  assert.strictEqual(fullHighTemp.tempTailUncertain, false);
+  assert.strictEqual(fullHighTemp.resultsA.isApproximate, false);
+});

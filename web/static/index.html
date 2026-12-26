@@ -34,6 +34,11 @@
       </div>
 
       <div class="topbar-right">
+        <button id="tour-toggle" type="button" class="model-pill tour-pill" title="Start interactive guided tour">
+          <span class="tour-pill-icon" aria-hidden="true">▶</span>
+          <span>Tour</span>
+        </button>
+
         <div class="theme-wrap">
           <button id="theme-toggle" type="button" class="model-pill theme-pill" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" title="Theme">
             <span id="theme-active-icon" class="theme-icon" aria-hidden="true">◐</span>
@@ -100,6 +105,9 @@
                 <span>Use local proxy</span>
               </label>
             </div>
+            <p class="field-hint">
+              OpenAI caps <code>top_logprobs</code> at 20. Local servers (llama.cpp, vLLM) support 50–100+ for near-exact recalculation.
+            </p>
             <div id="settings-status" class="settings-status"></div>
           </div>
           <div class="popover-footer">
@@ -398,6 +406,53 @@
   </main>
 
   <div id="token-popover" class="token-popover hidden" role="tooltip"></div>
+
+  <!-- Guided Tour Sidebar (FIFO bubbles) & Visual Pointer -->
+  <aside id="tour-sidebar" class="tour-sidebar hidden" aria-label="Guided Tour">
+    <div class="tour-sidebar-header">
+      <div class="tour-header-top">
+        <strong id="tour-title">Guided Tour</strong>
+        <div class="tour-header-actions">
+          <div id="tour-lang-toggle" class="seq-mode-toggle tour-lang-toggle" role="group" aria-label="Tour language">
+            <button type="button" class="seq-mode-btn active" data-lang="en">EN</button>
+            <button type="button" class="seq-mode-btn" data-lang="it">IT</button>
+          </div>
+          <button id="tour-close-btn" type="button" class="icon-btn" aria-label="Close tour">✕</button>
+        </div>
+      </div>
+      <div class="tour-progress-row">
+        <span id="tour-progress-text" class="tour-progress-text">Ready</span>
+        <span id="tour-safe-badge" class="tour-safe-badge" title="Auto-save is paused during the tour">State protected</span>
+      </div>
+      <div class="tour-progress-track">
+        <div id="tour-progress-fill" class="tour-progress-fill" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <div id="tour-bubbles" class="tour-bubbles" aria-live="polite"></div>
+
+    <div class="tour-sidebar-footer">
+      <div class="tour-controls">
+        <button id="tour-pause-btn" type="button" class="btn-secondary btn-sm">⏸ Pause</button>
+        <button id="tour-step-btn" type="button" class="btn-secondary btn-sm" disabled>⏭ Step</button>
+        <button id="tour-speed-btn" type="button" class="btn-secondary btn-sm" title="Playback speed">1×</button>
+        <button id="tour-stop-btn" type="button" class="btn-danger-sm">⏹ Stop</button>
+      </div>
+      <div class="tour-controls">
+        <button id="tour-settings-btn" type="button" class="btn-secondary btn-sm hidden">⚙ Connection</button>
+        <button id="tour-retry-btn" type="button" class="btn-primary btn-sm hidden">↻ Retry</button>
+      </div>
+      <button id="tour-restore-btn" type="button" class="btn-primary btn-sm tour-restore-btn hidden">↺ Restore original session</button>
+      <div id="tour-shortcuts-hint" class="tour-shortcuts-hint">Space: Pause · Esc: Stop</div>
+    </div>
+  </aside>
+
+  <div id="tour-highlight" class="tour-highlight hidden" aria-hidden="true"></div>
+  <div id="tour-cursor" class="tour-cursor hidden" aria-hidden="true">
+    <svg viewBox="0 0 28 28" width="28" height="28">
+      <path d="M4 2.5L23 13.5L14.8 15.8L11.5 24L4 2.5Z" fill="#4f46e5" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" />
+    </svg>
+  </div>
 
   <script type="module" src="./js/ui.js"></script>
 </body>

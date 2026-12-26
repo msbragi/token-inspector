@@ -1,0 +1,294 @@
+{
+  "id": "demo-en",
+  "lang": "en",
+  "version": 1,
+  "title": "Guided Tour — Token Inspector",
+  "defaults": {
+    "stepDelayMs": 2800,
+    "typingMs": 38,
+    "moveMs": 650,
+    "maxBubbles": 5,
+    "waitTimeoutMs": 30000
+  },
+  "steps": [
+    {
+      "id": "01_intro",
+      "action": "note",
+      "title": "Welcome to the Guided Tour",
+      "message": "Let's explore how an LLM chooses every token: probabilities, Min-p A vs B, Log chart, Heatmap, and Compare. Your saved state stays protected.",
+      "waitAfterMs": 3200
+    },
+    {
+      "id": "02_mode_predict",
+      "action": "click",
+      "target": ".mode-btn[data-mode='predict']",
+      "title": "Predict Mode",
+      "message": "We start in Predict mode to inspect the probability distribution of the next token.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "03_input_mode",
+      "action": "select",
+      "target": "#input-mode",
+      "value": "chat-prefill",
+      "title": "Chat · assistant prefill",
+      "message": "Select assistant prefill so the model continues directly from our chosen prefix.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "04_clear_both",
+      "action": "click",
+      "target": "#clear-both",
+      "title": "Clear fields",
+      "message": "Start with clean inputs before running the experiment.",
+      "waitAfterMs": 1400
+    },
+    {
+      "id": "05_user_prompt",
+      "action": "type",
+      "target": "#user-prompt",
+      "value": "write a short sci-fi story",
+      "clear": true,
+      "waitFor": {
+        "selector": "#live-status-text",
+        "textContains": "Live",
+        "settleMs": 650
+      },
+      "title": "User prompt",
+      "message": "Enter the opening prompt in User prompt.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "06_assistant_prefill",
+      "action": "type",
+      "target": "#assistant-reply",
+      "value": "Roughly ten years had passed since the first conscious AIs were born",
+      "clear": true,
+      "waitFor": {
+        "selector": "#live-status-text",
+        "textContains": "Live",
+        "settleMs": 650
+      },
+      "title": "Assistant prefix",
+      "message": "Add the beginning of the reply in Assistant reply so far and wait for the model to score the next candidates.",
+      "waitAfterMs": 2400
+    },
+    {
+      "id": "07_temperature",
+      "action": "setValue",
+      "target": "#temp-input",
+      "value": "1.3",
+      "title": "Temperature = 1.3",
+      "message": "Raise Temperature to 1.3 to give more room to creative token choices.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "08_top_p",
+      "action": "setValue",
+      "target": "#topp-input",
+      "value": "1",
+      "title": "Top-p = 1",
+      "message": "Set Top-p to 1 so the only active filter is the Min-p A vs B comparison.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "09_minp_a",
+      "action": "setValue",
+      "target": "#minpa-input",
+      "value": "0.05",
+      "title": "A Min-p = 0.05",
+      "message": "Profile A (more conservative) drops tokens below 5% of the top candidate.",
+      "waitAfterMs": 2200
+    },
+    {
+      "id": "10_minp_b",
+      "action": "setValue",
+      "target": "#minpb-input",
+      "value": "0.005",
+      "screenshot": "01_predict.png",
+      "title": "B Min-p = 0.005 — Live Table",
+      "message": "Profile B is more permissive: notice the A cutoff line and the After A vs After B columns in the table.",
+      "waitAfterMs": 3600
+    },
+    {
+      "id": "11_open_chart",
+      "action": "click",
+      "target": "#chart-toggle",
+      "title": "Distribution Chart",
+      "message": "Open Chart to visualize the probability curve alongside both dashed cutoff thresholds.",
+      "waitAfterMs": 2200
+    },
+    {
+      "id": "12_chart_log",
+      "action": "click",
+      "target": ".dist-chart-scale-toggle button[data-scale='log']",
+      "title": "Logarithmic scale",
+      "message": "In Log scale even low-probability tail tokens become clearly readable.",
+      "waitAfterMs": 2200
+    },
+    {
+      "id": "13_roll_100",
+      "action": "click",
+      "target": "#roll-a",
+      "screenshot": "02_chart.png",
+      "title": "Roll 100× A Simulation",
+      "message": "Simulate 100 real random draws from the pool of tokens kept by filter A.",
+      "waitAfterMs": 3600
+    },
+    {
+      "id": "14_close_chart",
+      "action": "click",
+      "target": "#chart-toggle",
+      "title": "Close chart",
+      "message": "Close Chart to bring the candidate table back into focus.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "15_filter_diff",
+      "action": "select",
+      "target": "#token-filter",
+      "value": "diff-b-a",
+      "screenshot": "03_filter.png",
+      "title": "Diff B − A Filter",
+      "message": "Isolate the tokens dropped by A (— in After A) that still survive under B.",
+      "waitAfterMs": 3600
+    },
+    {
+      "id": "16_filter_all",
+      "action": "select",
+      "target": "#token-filter",
+      "value": "all",
+      "title": "All tokens",
+      "message": "Reset the filter back to All tokens.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "17_sample_one",
+      "action": "click",
+      "target": "#sample-one",
+      "waitFor": {
+        "selector": "#live-status-text",
+        "textContains": "Live",
+        "settleMs": 650
+      },
+      "title": "Sample one",
+      "message": "Sample a single token using filter A and append it to the prefix, immediately updating the next distribution.",
+      "waitAfterMs": 3000
+    },
+    {
+      "id": "18_cont_count",
+      "action": "select",
+      "target": "#cont-count",
+      "value": "2",
+      "title": "2 continuations",
+      "message": "Set 2 parallel continuations to compare generation paths.",
+      "waitAfterMs": 1600
+    },
+    {
+      "id": "19_cont_max_tokens",
+      "action": "setValue",
+      "target": "#cont-max-tokens",
+      "value": "48",
+      "title": "Max 48 new tokens",
+      "message": "Limit length to 48 tokens for a fast, readable continuation.",
+      "waitAfterMs": 1600
+    },
+    {
+      "id": "20_generate_b",
+      "action": "click",
+      "target": "#generate-b",
+      "waitFor": {
+        "selector": "#stop-cont",
+        "hidden": true,
+        "settleMs": 700,
+        "timeoutMs": 60000
+      },
+      "title": "Generate B",
+      "message": "Generate with Min-p B (0.005) and wait for both continuations to finish.",
+      "waitAfterMs": 2400
+    },
+    {
+      "id": "21_heatmap",
+      "action": "click",
+      "target": "#cont-view-mode button[data-mode='heatmap']",
+      "screenshot": "04_generate_ab.png",
+      "title": "Heatmap view",
+      "message": "Green = autopilot, amber = viable alternatives, red = creative or surprising choices.",
+      "waitAfterMs": 3800
+    },
+    {
+      "id": "22_bpe",
+      "action": "click",
+      "target": "#cont-view-mode button[data-mode='bpe']",
+      "title": "BPE view",
+      "message": "In BPE mode each colored block shows exactly how the model splits text into tokens.",
+      "waitAfterMs": 3200
+    },
+    {
+      "id": "23_hide_cont",
+      "action": "click",
+      "target": "#clear-continuations",
+      "title": "Close continuations",
+      "message": "Hide the Continuations panel and move to A/B prompt comparison.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "24_mode_compare",
+      "action": "click",
+      "target": ".mode-btn[data-mode='compare']",
+      "title": "Compare Mode",
+      "message": "Switch to Compare to measure how a single word shifts next-token probabilities.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "25_prompt_a",
+      "action": "type",
+      "target": "#prompt-a-input",
+      "value": "Write a short sci-fi story about a",
+      "clear": true,
+      "title": "Prompt A",
+      "message": "Enter the first prompt in Prompt A.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "26_copy_a_to_b",
+      "action": "click",
+      "target": "#copy-a-to-b-btn",
+      "title": "Copy A → B",
+      "message": "Copy Prompt A into Prompt B with a single click.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "27_prompt_b",
+      "action": "type",
+      "target": "#prompt-b-input",
+      "value": "Write a short horror story about a",
+      "clear": true,
+      "title": "Change one word",
+      "message": "Swap just 'sci-fi' for 'horror' inside Prompt B.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "28_compare_run",
+      "action": "click",
+      "target": "#compare-btn",
+      "waitFor": {
+        "selector": "#compare-btn",
+        "enabled": true,
+        "settleMs": 600,
+        "timeoutMs": 30000
+      },
+      "screenshot": "05_compare.png",
+      "title": "Compare Prompts",
+      "message": "Here are the JS divergence and Δp table: green tokens gained probability in B, red tokens lost it.",
+      "waitAfterMs": 4000
+    },
+    {
+      "id": "29_outro",
+      "action": "note",
+      "title": "Tour complete!",
+      "message": "Keep experimenting here, or click 'Restore original session' (or reload the page) to return to your own prompts.",
+      "waitAfterMs": 0
+    }
+  ]
+}

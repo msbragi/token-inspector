@@ -12,7 +12,9 @@ import {
   deleteBranch,
   loadState,
   saveState,
-  clearState
+  clearState,
+  setPersistenceEnabled,
+  isPersistenceEnabled
 } from '../web/static/js/state.js';
 
 describe('State Module', () => {
@@ -191,5 +193,35 @@ describe('State Module', () => {
       assert.strictEqual(state.branches.length, 1);
       assert.strictEqual(state.activeBranchId, 'main');
     });
+  });
+
+  test('setPersistenceEnabled pauses localStorage writes during guided tour', () => {
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k)
+    };
+
+    try {
+      setPersistenceEnabled(true);
+      assert.strictEqual(isPersistenceEnabled(), true);
+      const original = createDefaultState();
+      original.input.userPrompt = 'original prompt';
+      saveState(original);
+
+      setPersistenceEnabled(false);
+      assert.strictEqual(isPersistenceEnabled(), false);
+      const mutated = createDefaultState();
+      mutated.input.userPrompt = 'tour prompt';
+      saveState(mutated);
+
+      const loaded = loadState();
+      assert.strictEqual(loaded.input.userPrompt, 'original prompt');
+    } finally {
+      setPersistenceEnabled(true);
+      globalThis.localStorage = prevStorage;
+    }
   });
 });

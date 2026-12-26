@@ -1,0 +1,294 @@
+{
+  "id": "demo-it",
+  "lang": "it",
+  "version": 1,
+  "title": "Tour guidato — Token Inspector",
+  "defaults": {
+    "stepDelayMs": 2800,
+    "typingMs": 38,
+    "moveMs": 650,
+    "maxBubbles": 5,
+    "waitTimeoutMs": 30000
+  },
+  "steps": [
+    {
+      "id": "01_intro",
+      "action": "note",
+      "title": "Benvenuto nel Tour guidato",
+      "message": "Esploriamo con calma come decide un LLM: probabilità, Min-p A vs B, grafico Log, Heatmap e Compare. Il tuo stato salvato resta protetto.",
+      "waitAfterMs": 3200
+    },
+    {
+      "id": "02_mode_predict",
+      "action": "click",
+      "target": ".mode-btn[data-mode='predict']",
+      "title": "Modalità Predict",
+      "message": "Partiamo dal tab Predict per ispezionare la distribuzione del prossimo token.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "03_input_mode",
+      "action": "select",
+      "target": "#input-mode",
+      "value": "chat-prefill",
+      "title": "Chat · assistant prefill",
+      "message": "Selezioniamo l'assistant prefill per continuare direttamente da un prefisso scelto da noi.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "04_clear_both",
+      "action": "click",
+      "target": "#clear-both",
+      "title": "Pulizia campi",
+      "message": "Partiamo da campi puliti prima di inserire il nostro esperimento.",
+      "waitAfterMs": 1400
+    },
+    {
+      "id": "05_user_prompt",
+      "action": "type",
+      "target": "#user-prompt",
+      "value": "scrivi una breve storia di futuristica",
+      "clear": true,
+      "waitFor": {
+        "selector": "#live-status-text",
+        "textContains": "Live",
+        "settleMs": 650
+      },
+      "title": "Prompt utente",
+      "message": "Scriviamo il prompt di partenza nel campo User prompt.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "06_assistant_prefill",
+      "action": "type",
+      "target": "#assistant-reply",
+      "value": "Erano oramai trascorsi circa 10 anni da quando erano nate le prime IA con una coscienza",
+      "clear": true,
+      "waitFor": {
+        "selector": "#live-status-text",
+        "textContains": "Live",
+        "settleMs": 650
+      },
+      "title": "Prefisso dell'assistente",
+      "message": "Aggiungiamo l'inizio della frase in Assistant reply so far e attendiamo che il modello calcoli i token candidati.",
+      "waitAfterMs": 2400
+    },
+    {
+      "id": "07_temperature",
+      "action": "setValue",
+      "target": "#temp-input",
+      "value": "1.3",
+      "title": "Temperature = 1.3",
+      "message": "Alziamo la Temperature a 1.3 per dare più spazio a scelte creative.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "08_top_p",
+      "action": "setValue",
+      "target": "#topp-input",
+      "value": "1",
+      "title": "Top-p = 1",
+      "message": "Impostiamo Top-p a 1 così l'unico filtro attivo è il confronto tra Min-p A e Min-p B.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "09_minp_a",
+      "action": "setValue",
+      "target": "#minpa-input",
+      "value": "0.05",
+      "title": "A Min-p = 0.05",
+      "message": "Il profilo A (più prudente) taglia i token sotto il 5% del primo classificato.",
+      "waitAfterMs": 2200
+    },
+    {
+      "id": "10_minp_b",
+      "action": "setValue",
+      "target": "#minpb-input",
+      "value": "0.005",
+      "screenshot": "01_predict.png",
+      "title": "B Min-p = 0.005 — Tabella Live",
+      "message": "Il profilo B è più permissivo: osserva la linea A cutoff e le colonne After A e After B nella tabella a destra.",
+      "waitAfterMs": 3600
+    },
+    {
+      "id": "11_open_chart",
+      "action": "click",
+      "target": "#chart-toggle",
+      "title": "Grafico di distribuzione",
+      "message": "Apriamo Chart per visualizzare la curva delle probabilità e le due soglie tratteggiate.",
+      "waitAfterMs": 2200
+    },
+    {
+      "id": "12_chart_log",
+      "action": "click",
+      "target": ".dist-chart-scale-toggle button[data-scale='log']",
+      "title": "Scala logaritmica",
+      "message": "In scala Log anche i token di coda diventano perfettamente leggibili.",
+      "waitAfterMs": 2200
+    },
+    {
+      "id": "13_roll_100",
+      "action": "click",
+      "target": "#roll-a",
+      "screenshot": "02_chart.png",
+      "title": "Simulazione Roll 100× A",
+      "message": "Simuliamo 100 estrazioni casuali reali dal cappello dei token sopravvissuti al filtro A.",
+      "waitAfterMs": 3600
+    },
+    {
+      "id": "14_close_chart",
+      "action": "click",
+      "target": "#chart-toggle",
+      "title": "Chiusura grafico",
+      "message": "Chiudiamo Chart per tornare in primo piano sulla tabella dei candidati.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "15_filter_diff",
+      "action": "select",
+      "target": "#token-filter",
+      "value": "diff-b-a",
+      "screenshot": "03_filter.png",
+      "title": "Filtro Diff B − A",
+      "message": "Isoliamo i token tagliati fuori da A (— in After A) ma mantenuti vivi da B.",
+      "waitAfterMs": 3600
+    },
+    {
+      "id": "16_filter_all",
+      "action": "select",
+      "target": "#token-filter",
+      "value": "all",
+      "title": "Tutti i token",
+      "message": "Ripristiniamo il filtro su All tokens.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "17_sample_one",
+      "action": "click",
+      "target": "#sample-one",
+      "waitFor": {
+        "selector": "#live-status-text",
+        "textContains": "Live",
+        "settleMs": 650
+      },
+      "title": "Sample one",
+      "message": "Estraiamo un singolo token con il filtro A e lo aggiungiamo al prefisso, aggiornando subito la classifica successiva.",
+      "waitAfterMs": 3000
+    },
+    {
+      "id": "18_cont_count",
+      "action": "select",
+      "target": "#cont-count",
+      "value": "2",
+      "title": "2 continuazioni",
+      "message": "Impostiamo 2 continuazioni parallele per confrontare lo stile di generazione.",
+      "waitAfterMs": 1600
+    },
+    {
+      "id": "19_cont_max_tokens",
+      "action": "setValue",
+      "target": "#cont-max-tokens",
+      "value": "48",
+      "title": "Max 48 nuovi token",
+      "message": "Limitiamo la lunghezza a 48 token per una generazione rapida e leggibile.",
+      "waitAfterMs": 1600
+    },
+    {
+      "id": "20_generate_b",
+      "action": "click",
+      "target": "#generate-b",
+      "waitFor": {
+        "selector": "#stop-cont",
+        "hidden": true,
+        "settleMs": 700,
+        "timeoutMs": 60000
+      },
+      "title": "Generate B",
+      "message": "Avviamo la generazione con Min-p B (0.005) e attendiamo il completamento delle 2 continuazioni.",
+      "waitAfterMs": 2400
+    },
+    {
+      "id": "21_heatmap",
+      "action": "click",
+      "target": "#cont-view-mode button[data-mode='heatmap']",
+      "screenshot": "04_generate_ab.png",
+      "title": "Vista Heatmap",
+      "message": "Verde = pilota automatico, giallo = bivi possibili, rosso = momenti creativi o sorprendenti.",
+      "waitAfterMs": 3800
+    },
+    {
+      "id": "22_bpe",
+      "action": "click",
+      "target": "#cont-view-mode button[data-mode='bpe']",
+      "title": "Vista BPE",
+      "message": "In modalità BPE ogni mattoncino colorato mostra esattamente come il modello spezza il testo in token.",
+      "waitAfterMs": 3200
+    },
+    {
+      "id": "23_hide_cont",
+      "action": "click",
+      "target": "#clear-continuations",
+      "title": "Chiusura continuazioni",
+      "message": "Nascondiamo il pannello Continuations e passiamo al confronto tra due prompt.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "24_mode_compare",
+      "action": "click",
+      "target": ".mode-btn[data-mode='compare']",
+      "title": "Modalità Compare",
+      "message": "Passiamo al tab Compare per misurare come una singola parola sposta le probabilità.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "25_prompt_a",
+      "action": "type",
+      "target": "#prompt-a-input",
+      "value": "Scrivi una breve storia futuristica su un",
+      "clear": true,
+      "title": "Prompt A",
+      "message": "Inseriamo il primo prompt in Prompt A.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "26_copy_a_to_b",
+      "action": "click",
+      "target": "#copy-a-to-b-btn",
+      "title": "Copy A → B",
+      "message": "Copiamo Prompt A in Prompt B con un clic.",
+      "waitAfterMs": 1800
+    },
+    {
+      "id": "27_prompt_b",
+      "action": "type",
+      "target": "#prompt-b-input",
+      "value": "Scrivi una breve storia horror su un",
+      "clear": true,
+      "title": "Modifica di una parola",
+      "message": "Cambiamo solo 'futuristica' in 'horror' dentro Prompt B.",
+      "waitAfterMs": 2000
+    },
+    {
+      "id": "28_compare_run",
+      "action": "click",
+      "target": "#compare-btn",
+      "waitFor": {
+        "selector": "#compare-btn",
+        "enabled": true,
+        "settleMs": 600,
+        "timeoutMs": 30000
+      },
+      "screenshot": "05_compare.png",
+      "title": "Compare Prompts",
+      "message": "Ecco la JS divergence e la tabella Δp: in verde i token che guadagnano probabilità in B, in rosso quelli che calano.",
+      "waitAfterMs": 4000
+    },
+    {
+      "id": "29_outro",
+      "action": "note",
+      "title": "Tour completato!",
+      "message": "Puoi continuare a sperimentare qui oppure cliccare 'Ripristina sessione originale' (o ricaricare la pagina) per tornare ai tuoi prompt.",
+      "waitAfterMs": 0
+    }
+  ]
+}
