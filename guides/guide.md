@@ -1,4 +1,4 @@
-# Beginner's Guide to Token Inspector (v0.2)
+# Beginner's Guide to Token Inspector (v0.3)
 
 🇬🇧 **English** | 🇮🇹 [Italiano](guide.it.md)
 
