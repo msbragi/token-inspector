@@ -62,11 +62,15 @@ export function splitReasoningSteps(steps) {
     const tokenText = typeof step.token === 'string' ? step.token : '';
 
     if (step.isReasoning === true) {
+      // Flush any partial tag buffer first — it belongs to the previous context.
       if (tagBuffer) {
         pushChunk(inInlineThink ? thinkSteps : answerSteps, tagBuffer, lastMetaStep || metaStep, inInlineThink);
         tagBuffer = '';
       }
       hasReasoning = true;
+      // Explicit reasoning tokens are always think steps.
+      // Reset inline state so a subsequent non-reasoning token starts fresh in answer mode.
+      inInlineThink = false;
       thinkSteps.push({ ...metaStep, isReasoning: true });
       continue;
     }

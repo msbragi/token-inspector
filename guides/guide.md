@@ -1,4 +1,4 @@
-# Beginner's Guide to Token Inspector (v0.3)
+# Beginner's Guide to Token Inspector (v0.4)
 
 🇬🇧 **English** | 🇮🇹 [Italiano](guide.it.md)
 
@@ -80,20 +80,20 @@ In the top-left bar, click **`Compare`** (next to `Predict`):
 LLMs are **autoregressive**: every token they pick becomes part of the context used to predict the next token.
 
 - In **`Predict`**, hover over any row in the token table (e.g. the 2nd or 3rd candidate) and click the **`⎇`** icon on the right:
-  - A compact branch strip appears above *Assistant reply* with **`Main`** and **`Branch 2`**.
-  - The alternative token is appended to `Branch 2` and the next-token table immediately recalculates.
-  - Click between **`Main`** and **`Branch 2`** to see how a single different word transforms the entire future of the sentence (click **`×`** to close a branch).
+  - **`Main`** is always anchored at index 0 above *Assistant reply*, and each fork adds **`Branch 1`**, **`Branch 2`**, …
+  - The alternative token is appended to `Branch 1` and the next-token table immediately recalculates.
+  - Use **`+ 1 random`** or **`▶ Fill branch`** directly inside card **A** or card **B** to grow each branch token-by-token (stopping anytime with **`■ Stop`**), and click between **`Main`** and **`Branch 1`** to compare how a single different word transforms the sentence (click **`×`** to close a branch).
 
 ---
 
-## 6. Reasoning Models: `<think>` vs `Answer`
+## 6. Reasoning Models (`Thinking` Control) & No-Logprobs Fallback
 
-Modern reasoning models (e.g. Qwen3, DeepSeek-R1) generate an internal reasoning block (`<think>...</think>`) before writing the final answer.
+Modern reasoning models (e.g. Gemma 4, Qwen3/4, NemoChonk, DeepSeek-R1) generate an internal reasoning block before writing the final answer.
 
-- When a model outputs reasoning tokens (`reasoning_content` or `<think>...</think>`), Token Inspector automatically splits the sequence into two blocks:
-  - **`▼ Think`** (collapsible, with its average entropy `H`).
-  - **`Answer`** (with its average entropy `H` — often much lower because the model already figured out the answer while thinking!).
-- Click any token inside **`Think`** to reveal **`Truncate here & inspect`**: it cuts the reasoning short, closes `</think>`, and immediately inspects how the final answer probabilities shift when the model only gets to think halfway.
+- **Control `Thinking` directly from `Sampling`:** choose **`Default`** (server default), **`On`**, or **`Off`** (sends `chat_template_kwargs: { enable_thinking: false }`). For example, on Gemma 4 with an empty reply prefix, `Default` starts with its native `<|channel>` thinking token, while switching to **`Off`** jumps straight to the answer tokens.
+- **Collapsible `Think` & `Exclude thinking`:** inside **`Generate A` / `Generate B`**, reasoning tokens are kept inside a collapsed **`▸ Think (N chars)`** block separate from the final answer. Keep **`Exclude thinking`** checked so `Max new tokens` counts only answer tokens even when the model thinks at length.
+- **Sampling into the active branch:** click any candidate row in the table, click **`+ 1 random`** inside card **A** or **B** for a single weighted draw, or click **`▶ Fill branch`** to step live token-by-token (watching the table and chart update at every token, with automatic streaming fallback on engines without `logprobs` or `prefill`).
+- **Engines without `logprobs`:** if a server rejects `logprobs`, Token Inspector displays **`Logprobs not available`** in the topbar, keeps **`Generate A/B`** working normally, and provides an **`Estimate`** bar (`16 / 32 / 64` stochastic draws at your chosen `Temperature`) to approximate the next-token distribution empirically (with an optional **`Auto`** checkbox, off by default).
 
 ---
 
@@ -103,4 +103,4 @@ Modern reasoning models (e.g. Qwen3, DeepSeek-R1) generate an internal reasoning
 2. **The Trailing Space Trap:** switch to **`Compare`**, type `Write a story about a` in Prompt A, click **`Copy A → B`**, add one trailing space to Prompt B, and compare!
 3. **Live `Min-p` Effect:** open **`Chart`** in **`Log`** mode, move `Min-p A` from `0.05` to `0.2`, and click **`Roll 100× A`** vs **`Roll 100× B`**.
 4. **Story Heatmap & Token Boundaries:** click **`Generate B`** on a short story and flip **`Plain` → `Heatmap` → `BPE`** to see where the model improvises (red) vs cruises on grammar (green).
-5. **What-If Fork:** on an open-ended sentence, click **`⎇`** on the 3rd candidate in the table and jump back and forth between **`Main`** and **`Branch 2`**.
+5. **What-If Fork:** on an open-ended sentence, click **`⎇`** on the 3rd candidate in the table, grow **`Branch 1`** with **`▶ Fill branch`** on card **B**, and jump back and forth between **`Main`** and **`Branch 1`**.

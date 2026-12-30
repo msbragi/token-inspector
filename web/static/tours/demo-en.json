@@ -31,8 +31,8 @@
       "action": "select",
       "target": "#input-mode",
       "value": "chat-prefill",
-      "title": "Chat · assistant prefill",
-      "message": "Select assistant prefill so the model continues directly from our chosen prefix.",
+      "title": "Chat mode",
+      "message": "Select Chat mode so the model continues directly from our chosen prefix.",
       "waitAfterMs": 1800
     },
     {
@@ -165,14 +165,14 @@
     {
       "id": "17_sample_one",
       "action": "click",
-      "target": "#sample-one",
+      "target": "#sample-a",
       "waitFor": {
         "selector": "#live-status-text",
         "textContains": "Live",
         "settleMs": 650
       },
-      "title": "Sample one",
-      "message": "Sample a single token using filter A and append it to the prefix, immediately updating the next distribution.",
+      "title": "+ 1 random (A)",
+      "message": "Sample a single random token from card A (or use ▶ Fill branch to step live token-by-token) and append it to the active branch.",
       "waitAfterMs": 3000
     },
     {

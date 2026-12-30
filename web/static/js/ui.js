@@ -1,6 +1,7 @@
 import { computeSamplingComparison, sampleToken, formatToken, computeSurprisal, formatBytesHex } from './sampling.js';
 import { initTour } from './tour-ui.js';
-import { fetchConfig, fetchModels, inspectNextToken, generateAndInspect, streamContinuation } from './api.js';
+import { fetchConfig, fetchModels, inspectNextToken, streamContinuation, isLogprobsUnsupportedError } from './api.js';
+import { estimateNextTokenEmpirical } from './empirical.js';
 import { buildDistributionChartSvg, runMonteCarloRoll } from './chart.js';
 import { computePromptDiff } from './diff.js';
 import { splitReasoningSteps, buildTruncatedThinkPrefill } from './reasoning.js';
@@ -22,12 +23,16 @@ import {
 function initAppState() {
   const defaults = createDefaultState();
   const saved = loadState();
+  const input = { ...defaults.input, ...(saved?.input || {}) };
+  if (input.mode === 'chat-direct') input.mode = 'chat-prefill';
   return {
     connection: { ...defaults.connection, ...(saved?.connection || {}) },
-    input: { ...defaults.input, ...(saved?.input || {}) },
+    input,
     sampling: { ...defaults.sampling, ...(saved?.sampling || {}) },
     continuations: { ...defaults.continuations, ...(saved?.continuations || {}), running: false, items: [] },
-    filter: { ...defaults.filter, ...(saved?.filter || {}) }
+    filter: { ...defaults.filter, ...(saved?.filter || {}) },
+    branches: Array.isArray(saved?.branches) ? saved.branches : [],
+    activeBranchId: saved?.activeBranchId ?? null
   };
 }
 
@@ -47,17 +52,27 @@ let lastComparison = null;
 let modelContextLength = null;
 let modelVocabSize = null;
 let inspectAbortController = null;
+let modelsAbortController = null;
+let lastLoadedModelsUrl = '';
+let isCheckingModels = false;
+let hasValidModel = false;
 let inspectDebounceTimer = null;
 let runLoopActive = false;
 let contAbortController = null;
+let fillAbortController = null;
+let activeFillVariant = null;
 let seqViewMode = 'plain';
 let contViewMode = 'plain';
+let logprobsUnsupported = false;
+let empiricalMeta = null;
+let empiricalAbortController = null;
 
 const el = {
   // Header & settings
   settingsToggle: document.getElementById('settings-toggle'),
   headerModelName: document.getElementById('header-model-name'),
   settingsPopover: document.getElementById('settings-popover'),
+  settingsBackdrop: document.getElementById('settings-backdrop'),
   settingsClose: document.getElementById('settings-close'),
   profileSelect: document.getElementById('profile-select'),
   baseUrl: document.getElementById('base-url'),
@@ -68,6 +83,15 @@ const el = {
   useProxy: document.getElementById('use-proxy'),
   settingsStatus: document.getElementById('settings-status'),
   settingsApply: document.getElementById('settings-apply'),
+  logprobsUnavailablePill: document.getElementById('logprobs-unavailable-pill'),
+  logprobsModeBubble: document.getElementById('logprobs-mode-bubble'),
+  empiricalBar: document.getElementById('empirical-bar'),
+  empiricalAuto: document.getElementById('empirical-auto'),
+  empiricalDraws: document.getElementById('empirical-draws'),
+  empiricalRun: document.getElementById('empirical-run'),
+  empiricalStop: document.getElementById('empirical-stop'),
+  empiricalProgress: document.getElementById('empirical-progress'),
+  empiricalBarText: document.getElementById('empirical-bar-text'),
 
   // Input card
   inputMode: document.getElementById('input-mode'),
@@ -77,8 +101,6 @@ const el = {
   assistantReply: document.getElementById('assistant-reply'),
   prefillBadge: document.getElementById('prefill-badge'),
   modeHint: document.getElementById('mode-hint'),
-  sampleOne: document.getElementById('sample-one'),
-  runToggle: document.getElementById('run-toggle'),
   clearReply: document.getElementById('clear-reply'),
   tokenUsageSummary: document.getElementById('token-usage-summary'),
   modelInputJson: document.getElementById('model-input-json'),
@@ -103,15 +125,21 @@ const el = {
   cardABar: document.getElementById('card-a-bar'),
   cardAMeta: document.getElementById('card-a-meta'),
   cardATrunc: document.getElementById('card-a-trunc'),
+  sampleA: document.getElementById('sample-a'),
+  fillA: document.getElementById('fill-a'),
   cardBMinP: document.getElementById('card-b-minp'),
   cardBKept: document.getElementById('card-b-kept'),
   cardBBar: document.getElementById('card-b-bar'),
   cardBMeta: document.getElementById('card-b-meta'),
   cardBTrunc: document.getElementById('card-b-trunc'),
+  sampleB: document.getElementById('sample-b'),
+  fillB: document.getElementById('fill-b'),
 
   // Continuations
   contCount: document.getElementById('cont-count'),
   contMaxTokens: document.getElementById('cont-max-tokens'),
+  thinkingModeToggle: document.getElementById('thinking-mode-toggle'),
+  excludeThinkingMax: document.getElementById('exclude-thinking-max'),
   generateA: document.getElementById('generate-a'),
   generateB: document.getElementById('generate-b'),
   stopCont: document.getElementById('stop-cont'),
@@ -154,9 +182,8 @@ const el = {
 };
 
 const MODE_HINTS = {
-  'chat-prefill': 'Assistant prefill continues directly from your reply prefix via /chat/completions.',
-  'chat-direct': 'Direct reply prepends <think></think> before your assistant prefix to skip reasoning.',
-  'raw': 'Raw completion sends User prompt + Assistant reply directly to /completions (if supported by engine).'
+  'chat-prefill': 'Chat mode continues from your reply prefix via /chat/completions.',
+  'raw': '⚠ Raw mode: sends User prompt + Assistant reply verbatim to /completions with no chat template. Best for base models or raw tokenizer tests.'
 };
 
 function persist() {
@@ -165,6 +192,7 @@ function persist() {
     continuations: {
       count: state.continuations.count,
       maxNewTokens: state.continuations.maxNewTokens,
+      excludeThinkingFromMaxTokens: state.continuations.excludeThinkingFromMaxTokens,
       running: false,
       items: []
     }
@@ -174,6 +202,29 @@ function persist() {
 function setLiveStatus(kind, text) {
   el.liveStatus.className = `live-status ${kind}`;
   el.liveStatusText.textContent = text;
+}
+
+function setLogprobsUnavailable(unavailable, reason = '') {
+  logprobsUnsupported = Boolean(unavailable);
+  el.logprobsUnavailablePill?.classList.toggle('hidden', !logprobsUnsupported);
+  el.empiricalBar?.classList.toggle('hidden', !logprobsUnsupported);
+  if (el.empiricalBarText) {
+    el.empiricalBarText.textContent = `Logprobs not available on this model — estimate next-token distribution empirically (T=${state.sampling.temperature}):`;
+  }
+  if (el.logprobsModeBubble) {
+    el.logprobsModeBubble.textContent = empiricalMeta
+      ? (empiricalMeta.temperature !== state.sampling.temperature
+        ? `Empirical (${empiricalMeta.sampleCount}×, T=${empiricalMeta.temperature} → ${state.sampling.temperature})`
+        : `Empirical (${empiricalMeta.sampleCount}×, T=${empiricalMeta.temperature})`)
+      : 'Empirical fallback';
+  }
+}
+
+function resetLogprobsCapabilities() {
+  empiricalAbortController?.abort();
+  empiricalAbortController = null;
+  empiricalMeta = null;
+  setLogprobsUnavailable(false);
 }
 
 function showError(msg, isInfo = false) {
@@ -199,6 +250,10 @@ function updateHeaderPill() {
 }
 
 function updateModeHintAndOptions() {
+  if (state.input.mode === 'chat-direct') {
+    state.input.mode = 'chat-prefill';
+    el.inputMode.value = 'chat-prefill';
+  }
   const rawOpt = el.inputMode.querySelector('option[value="raw"]');
   if (rawOpt) {
     rawOpt.disabled = !activeProfile.raw_completions;
@@ -208,10 +263,12 @@ function updateModeHintAndOptions() {
     }
   }
   el.prefillBadge.classList.toggle('hidden', Boolean(activeProfile.assistant_prefill));
+  const isRaw = state.input.mode === 'raw';
+  el.modeHint.classList.toggle('mode-hint-warn', isRaw);
   const baseHint = MODE_HINTS[state.input.mode] || '';
-  el.modeHint.textContent = activeProfile.assistant_prefill
+  el.modeHint.textContent = (activeProfile.assistant_prefill || isRaw)
     ? baseHint
-    : `Single-pass mode (prefill disabled in profile): step-by-step generation stops after ${state.continuations.maxNewTokens} tokens. Increase "Max new tokens" for a longer sequence.`;
+    : 'Prefill is disabled in this profile: Generate A/B starts from User prompt.';
 }
 
 function resetSequenceBuffer() {
@@ -502,6 +559,7 @@ function renderSequenceChips() {
 
 function applyProfile(profileId, resetModel = true) {
   if (!serverConfig?.profiles?.[profileId]) return;
+  resetLogprobsCapabilities();
   activeProfileId = profileId;
   const p = serverConfig.profiles[profileId];
   activeProfile = {
@@ -511,7 +569,8 @@ function applyProfile(profileId, resetModel = true) {
   };
   state.connection.baseUrl = p.base_url || state.connection.baseUrl;
   if (p.use_proxy !== undefined) state.connection.useProxy = Boolean(p.use_proxy);
-  if (resetModel && p.default_model) state.connection.model = p.default_model;
+  if (resetModel) state.connection.model = p.default_model || '';
+  hasValidModel = false;
   el.profileSelect.value = profileId;
   syncControlsFromState();
   updateModeHintAndOptions();
@@ -587,7 +646,7 @@ function syncControlsFromState() {
   updateHeaderPill();
 
   el.inputMode.value = state.input.mode;
-  el.modeHint.textContent = MODE_HINTS[state.input.mode] || '';
+  updateModeHintAndOptions();
   el.userPrompt.value = state.input.userPrompt;
   el.assistantReply.value = state.input.assistantReply;
 
@@ -602,6 +661,10 @@ function syncControlsFromState() {
 
   el.contCount.value = String(state.continuations.count);
   el.contMaxTokens.value = String(state.continuations.maxNewTokens);
+  el.thinkingModeToggle.querySelectorAll('button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.thinking === (state.sampling.thinking || 'default'));
+  });
+  el.excludeThinkingMax.checked = state.continuations.excludeThinkingFromMaxTokens !== false;
   el.tokenSearch.value = state.filter.query;
   el.tokenFilter.value = state.filter.view;
 }
@@ -653,7 +716,13 @@ function renderRatioPill(pillEl, result, fetchedCount, capturedMass, tempTailUnc
 }
 
 function renderComparison() {
-  lastComparison = computeSamplingComparison(lastTopLogprobs, state.sampling);
+  if (logprobsUnsupported) {
+    setLogprobsUnavailable(true);
+  }
+  const comparisonSampling = empiricalMeta
+    ? { ...state.sampling, temperature: 1.0 }
+    : state.sampling;
+  lastComparison = computeSamplingComparison(lastTopLogprobs, comparisonSampling);
   const { tokens, capturedMass, topPOutOfRange, tempTailUncertain, resultsA, resultsB } = lastComparison;
 
   // Card A
@@ -670,12 +739,16 @@ function renderComparison() {
   el.cardBMeta.textContent = `${fmtPct(resultsB.removedMass)} probability removed · ${fmtPct(resultsB.cutoffProb)} cutoff`;
   renderRatioPill(el.cardBTrunc, resultsB, tokens.length, capturedMass, tempTailUncertain, 'ratio-total-b');
 
-  el.massSummary.textContent = `Top ${tokens.length} tokens · ${fmtPct(capturedMass)} mass captured (T=1 base)`;
+  el.massSummary.textContent = '';
+  const massPrefix = empiricalMeta && tokens.length > 0
+    ? `Empirical estimate (${empiricalMeta.sampleCount} draws, T=${empiricalMeta.temperature}) · ${tokens.length} unique tokens`
+    : `Top ${tokens.length} tokens · ${fmtPct(capturedMass)} mass captured (T=1 base)`;
+  el.massSummary.appendChild(document.createTextNode(massPrefix));
 
   // Add entropy and perplexity to mass summary and comparison cards when tokens are present
   if (tokens.length > 0) {
     const entropySymbol = lastComparison.entropyIsLowerBound ? '≈' : '=';
-    el.massSummary.textContent += ` · H ${entropySymbol} ${lastComparison.baseEntropy.toFixed(2)} bit (PPL ${lastComparison.basePerplexity.toFixed(2)})`;
+    el.massSummary.appendChild(document.createTextNode(` · H ${entropySymbol} ${lastComparison.baseEntropy.toFixed(2)} bit (PPL ${lastComparison.basePerplexity.toFixed(2)})`));
     const tipText = lastComparison.entropyIsLowerBound
       ? `H = Shannon entropy (lower bound over top-${tokens.length} tokens; ${fmtPct(lastComparison.tailMass)} tail mass not in top-K). PPL = 2^H (effective number of plausible choices).`
       : 'H = Shannon entropy in bits. PPL = 2^H (effective number of plausible choices at this step).';
@@ -686,6 +759,13 @@ function renderComparison() {
     infoTip.setAttribute('aria-label', tipText);
     infoTip.dataset.tip = tipText;
     el.massSummary.appendChild(infoTip);
+
+    if (empiricalMeta) {
+      const empiricalTag = document.createElement('span');
+      empiricalTag.className = 'empirical-tag';
+      empiricalTag.textContent = '≈ empirical';
+      el.massSummary.appendChild(empiricalTag);
+    }
 
     if (topPOutOfRange || tempTailUncertain) {
       const approxTip = 'OpenAI-compatible APIs return a truncated top-K list. With T > 1 or top-p above captured T=1 mass, After A / After B are re-normalized over the observed slice only. Raise Top logprobs in Inference Server for fuller coverage.';
@@ -705,7 +785,7 @@ function renderComparison() {
   }
 
   const maxLoad = activeProfile.raw_completions ? 100 : 20;
-  const canLoadMore = tokens.length > 0 && state.connection.topLogprobs < maxLoad;
+  const canLoadMore = !logprobsUnsupported && !empiricalMeta && tokens.length > 0 && state.connection.topLogprobs < maxLoad;
   el.loadMoreWrap.classList.toggle('hidden', !canLoadMore);
   if (canLoadMore) {
     const nextCount = Math.min(maxLoad, state.connection.topLogprobs + 20);
@@ -858,6 +938,14 @@ async function runInspect() {
     return false;
   }
 
+  if (logprobsUnsupported) {
+    if (el.empiricalAuto?.checked !== false) {
+      return runEmpiricalEstimate();
+    }
+    setLiveStatus('idle', 'No logprobs');
+    return false;
+  }
+
   if (inspectAbortController) {
     inspectAbortController.abort();
   }
@@ -875,12 +963,15 @@ async function runInspect() {
         userPrompt: state.input.userPrompt,
         assistantReply: state.input.assistantReply,
         topLogprobs: state.connection.topLogprobs,
+        thinking: state.sampling.thinking || 'default',
         extraBody: activeProfile.extra_body
       },
       inspectAbortController.signal
     );
 
     lastTopLogprobs = res.topLogprobs || [];
+    if (logprobsUnsupported) setLogprobsUnavailable(false);
+    empiricalMeta = null;
     renderComparison();
 
     const promptToks = res.usage?.prompt_tokens;
@@ -896,6 +987,18 @@ async function runInspect() {
     return true;
   } catch (err) {
     if (err.name === 'AbortError') return false;
+    if (isLogprobsUnsupportedError(err)) {
+      setLogprobsUnavailable(true, err.message);
+      lastTopLogprobs = [];
+      empiricalMeta = null;
+      renderComparison();
+      showError('');
+      if (el.empiricalAuto?.checked !== false) {
+        return runEmpiricalEstimate();
+      }
+      setLiveStatus('idle', 'No logprobs');
+      return false;
+    }
     setLiveStatus('error', 'Error');
     showError(err.message);
     return false;
@@ -904,9 +1007,10 @@ async function runInspect() {
 
 function scheduleInspect(delayMs = 300) {
   clearTimeout(inspectDebounceTimer);
+  const effectiveDelay = logprobsUnsupported ? Math.max(delayMs, 800) : delayMs;
   inspectDebounceTimer = setTimeout(() => {
     runInspect();
-  }, delayMs);
+  }, effectiveDelay);
 }
 
 function handleAppendToken(token) {
@@ -916,89 +1020,17 @@ function handleAppendToken(token) {
   runInspect();
 }
 
-async function handleSampleOne() {
-  if (!activeProfile.assistant_prefill) {
-    // Buffered single-pass stepping for engines without assistant prefill (e.g. Strata)
-    if (!state.connection.model) {
-      showError('Select a model first.');
-      return false;
-    }
-    if (sequenceSteps.length > 0 && revealedCount >= sequenceSteps.length) {
-      showError(
-        `End of sequence (${revealedCount}/${sequenceSteps.length} tokens reached). Increase "Max new tokens" to generate a longer sequence.`,
-        true
-      );
-      setLiveStatus('live', `End (${revealedCount}/${sequenceSteps.length})`);
-      return false;
-    }
-    if (!sequenceSteps.length) {
-      el.sampleOne.disabled = true;
-      setLiveStatus('loading', 'Generating sequence...');
-      showError('');
-      try {
-        const res = await generateAndInspect(
-          state.connection,
-          {
-            mode: state.input.mode,
-            model: state.connection.model,
-            userPrompt: state.input.userPrompt,
-            assistantReply: state.input.assistantReply,
-            topLogprobs: state.connection.topLogprobs,
-            extraBody: activeProfile.extra_body
-          },
-          {
-            temperature: state.sampling.temperature,
-            topP: state.sampling.topP ?? 1.0,
-            minP: state.sampling.minPA,
-            maxTokens: state.continuations.maxNewTokens
-          }
-        );
-        sequenceSteps = res.steps;
-        revealedCount = 0;
-        el.modelInputJson.textContent = JSON.stringify(res.requestPayload, null, 2);
-        setLiveStatus('live', `Live · ${Math.round(res.elapsedMs || 0)} ms`);
-      } catch (err) {
-        setLiveStatus('error', 'Error');
-        showError(err.message);
-        return false;
-      } finally {
-        el.sampleOne.disabled = false;
-      }
-    }
-
-    if (!sequenceSteps.length) return false;
-    const step = sequenceSteps[revealedCount];
-    const isFirstBufferedToken = revealedCount === 0;
-    revealedCount += 1;
-    activeSequenceIdx = revealedCount - 1;
-    let tokenToAppend = step.token;
-    if (
-      isFirstBufferedToken &&
-      state.input.assistantReply &&
-      !/\s$/.test(state.input.assistantReply) &&
-      tokenToAppend &&
-      !/^[\s.,;:!?)]/.test(tokenToAppend)
-    ) {
-      tokenToAppend = ' ' + tokenToAppend;
-    }
-    state = appendToken(state, tokenToAppend);
-    el.assistantReply.value = state.input.assistantReply;
-    persist();
-
-    // Show distribution for the next step (or current step if at end)
-    const nextStep = sequenceSteps[revealedCount] || step;
-    lastTopLogprobs = nextStep.topLogprobs || [];
-    el.seqTitle.textContent = `Stepping sequence · ${revealedCount}/${sequenceSteps.length} tokens (click any token to inspect)`;
-    renderSequenceChips();
-    renderComparison();
-    return true;
-  }
-
+async function handleSampleFromVariant(variant) {
+  const key = variant === 'B' ? 'afterB' : 'afterA';
   if (!lastComparison || !lastComparison.tokens.length) {
+    if (logprobsUnsupported) {
+      showError('Run Estimate first to sample a random token empirically.', true);
+      return false;
+    }
     const ok = await runInspect();
     if (!ok || !lastComparison?.tokens.length) return false;
   }
-  const picked = sampleToken(lastComparison.tokens, 'afterA');
+  const picked = sampleToken(lastComparison.tokens, key);
   if (!picked) return false;
   state = appendToken(state, picked.token);
   el.assistantReply.value = state.input.assistantReply;
@@ -1006,84 +1038,179 @@ async function handleSampleOne() {
   return runInspect();
 }
 
-async function toggleRunLoop() {
-  if (!activeProfile.assistant_prefill) {
-    // Single-pass Generate & Inspect for engines without assistant prefill (e.g. Strata)
-    if (!state.connection.model) {
-      showError('Select a model first.');
+async function handleFillBranch(variant) {
+  if (fillAbortController) {
+    const wasSame = activeFillVariant === variant;
+    fillAbortController.abort();
+    if (wasSame) return;
+  }
+  if (!state.connection.model) {
+    showError('Select a model first.');
+    return;
+  }
+
+  const controller = new AbortController();
+  fillAbortController = controller;
+  activeFillVariant = variant;
+
+  const activeBtn = variant === 'B' ? el.fillB : el.fillA;
+  const otherBtn = variant === 'B' ? el.fillA : el.fillB;
+  if (activeBtn) activeBtn.textContent = '■ Stop';
+  if (otherBtn) otherBtn.disabled = true;
+  if (el.sampleA) el.sampleA.disabled = true;
+  if (el.sampleB) el.sampleB.disabled = true;
+  showError('');
+
+  try {
+    // Live token-by-token DwarfStar loop when engine supports prefill + logprobs
+    if (activeProfile.assistant_prefill && !logprobsUnsupported) {
+      const maxSteps = 40;
+      for (let i = 0; i < maxSteps && !controller.signal.aborted; i++) {
+        setLiveStatus('loading', `Filling (${variant}) · ${i + 1}/${maxSteps}`);
+        const ok = await handleSampleFromVariant(variant);
+        el.assistantReply.scrollTop = el.assistantReply.scrollHeight;
+        renderBranchBar();
+        if (!ok || controller.signal.aborted || logprobsUnsupported) break;
+      }
+      if (controller.signal.aborted) {
+        persist();
+        renderBranchBar();
+        setLiveStatus('idle', 'Stopped');
+      }
       return;
     }
-    el.runToggle.disabled = true;
-    el.runToggle.textContent = 'Running...';
-    setLiveStatus('loading', 'Generating sequence...');
-    showError('');
-    try {
-      const res = await generateAndInspect(
-        state.connection,
-        {
-          mode: state.input.mode,
-          model: state.connection.model,
-          userPrompt: state.input.userPrompt,
-          assistantReply: state.input.assistantReply,
-          topLogprobs: state.connection.topLogprobs,
-          extraBody: activeProfile.extra_body
-        },
-        {
-          temperature: state.sampling.temperature,
-          topP: state.sampling.topP ?? 1.0,
-          minP: state.sampling.minPA,
-          maxTokens: state.continuations.maxNewTokens
-        }
-      );
-      sequenceSteps = res.steps;
-      revealedCount = res.steps.length;
-      activeSequenceIdx = 0;
-      lastTopLogprobs = sequenceSteps[0]?.topLogprobs || [];
-      el.seqTitle.textContent = `Generated sequence · ${sequenceSteps.length} tokens (click any token to inspect)`;
-      renderSequenceChips();
-      renderComparison();
-      el.modelInputJson.textContent = JSON.stringify(res.requestPayload, null, 2);
-      setLiveStatus('live', `Live · ${Math.round(res.elapsedMs || 0)} ms`);
-    } catch (err) {
+
+    // Streaming fallback for engines without prefill or without logprobs (e.g. Strata)
+    const minP = variant === 'B' ? state.sampling.minPB : state.sampling.minPA;
+    const maxTokens = state.continuations.maxNewTokens;
+    const excludeThinking = state.continuations.excludeThinkingFromMaxTokens !== false
+      && (state.sampling.thinking || 'default') !== 'off';
+    const effectivePrefix = activeProfile.assistant_prefill ? state.input.assistantReply : '';
+
+    setLiveStatus('loading', `Filling branch (${variant})...`);
+    let appended = 0;
+    await streamContinuation(
+      state.connection,
+      {
+        mode: state.input.mode,
+        model: state.connection.model,
+        userPrompt: state.input.userPrompt,
+        assistantReply: effectivePrefix,
+        thinking: state.sampling.thinking || 'default',
+        extraBody: activeProfile.extra_body
+      },
+      {
+        temperature: state.sampling.temperature,
+        topP: state.sampling.topP ?? 1.0,
+        minP,
+        maxTokens,
+        topLogprobs: 0,
+        excludeThinkingFromMaxTokens: excludeThinking
+      },
+      (delta, _logprobEntry, isReasoning = false) => {
+        if (isReasoning || !delta) return;
+        appended += 1;
+        state = appendToken(state, delta);
+        el.assistantReply.value = state.input.assistantReply;
+        el.assistantReply.scrollTop = el.assistantReply.scrollHeight;
+      },
+      controller.signal
+    );
+    persist();
+    renderBranchBar();
+    if (appended === 0) {
+      setLiveStatus('idle', 'No answer tokens');
+    } else {
+      await runInspect();
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      persist();
+      renderBranchBar();
+      setLiveStatus('idle', 'Stopped');
+    } else {
       setLiveStatus('error', 'Error');
       showError(err.message);
-    } finally {
-      el.runToggle.disabled = false;
-      el.runToggle.textContent = '▶ Run';
     }
-    return;
+  } finally {
+    if (fillAbortController === controller) {
+      fillAbortController = null;
+      activeFillVariant = null;
+      if (el.fillA) {
+        el.fillA.textContent = '▶ Fill branch';
+        el.fillA.disabled = false;
+      }
+      if (el.fillB) {
+        el.fillB.textContent = '▶ Fill branch';
+        el.fillB.disabled = false;
+      }
+      if (el.sampleA) el.sampleA.disabled = false;
+      if (el.sampleB) el.sampleB.disabled = false;
+    }
   }
+}
 
-  if (runLoopActive) {
-    runLoopActive = false;
-    el.runToggle.textContent = '▶ Run';
-    return;
-  }
-  runLoopActive = true;
-  el.runToggle.textContent = '■ Stop';
+function setModelSelectPlaceholder(text) {
+  el.modelSelect.innerHTML = '';
+  const opt = document.createElement('option');
+  opt.value = '';
+  opt.textContent = text;
+  el.modelSelect.appendChild(opt);
+  el.modelSelect.value = '';
+  el.modelSelect.disabled = true;
+}
 
-  const maxSteps = 40;
-  for (let i = 0; i < maxSteps && runLoopActive; i++) {
-    const ok = await handleSampleOne();
-    if (!ok) break;
-  }
-  runLoopActive = false;
-  el.runToggle.textContent = '▶ Run';
+function hasValidConnectionSelection() {
+  const currentUrl = (el.baseUrl.value || '').trim().replace(/\/+$/, '');
+  return Boolean(hasValidModel && currentUrl && el.modelSelect.value && currentUrl === lastLoadedModelsUrl);
+}
+
+function updateSettingsUIState() {
+  const popoverOpen = !el.settingsPopover.classList.contains('hidden');
+  el.settingsBackdrop?.classList.toggle('hidden', !(isCheckingModels && popoverOpen));
+  el.refreshModels.disabled = isCheckingModels;
+  el.refreshModels.textContent = isCheckingModels ? 'Loading...' : 'Refresh';
+  el.settingsClose.disabled = isCheckingModels;
+  el.settingsApply.disabled = isCheckingModels || !hasValidConnectionSelection();
 }
 
 async function loadModelsList(autoInspect = false) {
+  if (modelsAbortController) {
+    modelsAbortController.abort();
+  }
+  if (inspectAbortController) {
+    inspectAbortController.abort();
+  }
+  const controller = new AbortController();
+  modelsAbortController = controller;
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 5000);
+
+  resetLogprobsCapabilities();
+  hasValidModel = false;
+  isCheckingModels = true;
+  setModelSelectPlaceholder('Loading models...');
   el.settingsStatus.className = 'settings-status';
-  el.settingsStatus.textContent = 'Loading models...';
+  el.settingsStatus.textContent = 'Checking endpoint and loading models...';
+  updateSettingsUIState();
+
   try {
-    const models = await fetchModels(state.connection);
+    const models = await fetchModels(state.connection, controller.signal);
+    if (controller.signal.aborted || modelsAbortController !== controller) return false;
+
+    lastLoadedModelsUrl = (state.connection.baseUrl || '').replace(/\/+$/, '');
     el.modelSelect.innerHTML = '';
     if (!models.length) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'No models returned';
-      el.modelSelect.appendChild(opt);
-      el.settingsStatus.textContent = 'Connected, but /models returned empty list.';
-      return;
+      setModelSelectPlaceholder('No models available');
+      state.connection.model = '';
+      hasValidModel = false;
+      updateHeaderPill();
+      el.settingsStatus.className = 'settings-status error';
+      el.settingsStatus.textContent = 'Connected, but /models returned an empty list.';
+      return false;
     }
 
     models.forEach((m) => {
@@ -1092,24 +1219,49 @@ async function loadModelsList(autoInspect = false) {
       opt.textContent = m.id;
       el.modelSelect.appendChild(opt);
     });
+    el.modelSelect.disabled = false;
 
     const found = models.find((m) => m.id === state.connection.model) || models[0];
     state.connection.model = found.id;
+    hasValidModel = true;
     modelContextLength = found.context_length || found.meta?.n_ctx || found.limit?.context || null;
     modelVocabSize = found.meta?.n_vocab || null;
     el.modelSelect.value = found.id;
     updateHeaderPill();
+    showError('');
+    el.settingsStatus.className = 'settings-status';
     el.settingsStatus.textContent = `Loaded ${models.length} model(s).`;
     persist();
 
     if (autoInspect) {
       runInspect();
+    } else {
+      setLiveStatus('idle', 'Ready');
     }
+    return true;
   } catch (err) {
+    if (modelsAbortController !== controller) return false;
+    if (err.name === 'AbortError' && !timedOut) return false;
+    setModelSelectPlaceholder('No models available');
+    state.connection.model = '';
+    hasValidModel = false;
+    updateHeaderPill();
     el.settingsStatus.className = 'settings-status error';
-    el.settingsStatus.textContent = `Failed to load models: ${err.message}`;
-    el.headerModelName.textContent = state.connection.model || 'Disconnected';
-    setLiveStatus('error', 'Disconnected');
+    el.settingsStatus.textContent = timedOut
+      ? 'Failed to load models: endpoint did not respond within 5s.'
+      : `Failed to load models: ${err.message}`;
+    if (autoInspect) {
+      el.headerModelName.textContent = 'Disconnected';
+      setLiveStatus('error', 'Disconnected');
+    }
+    return false;
+  } finally {
+    clearTimeout(timeoutId);
+    if (modelsAbortController === controller) {
+      isCheckingModels = false;
+      modelsAbortController = null;
+      updateSettingsUIState();
+    }
   }
 }
 
@@ -1242,6 +1394,8 @@ async function runContinuations(variant) {
   const minP = variant === 'A' ? state.sampling.minPA : state.sampling.minPB;
   const usePrefill = Boolean(activeProfile.assistant_prefill);
   const effectivePrefix = usePrefill ? state.input.assistantReply : '';
+  const excludeThinking = state.continuations.excludeThinkingFromMaxTokens !== false
+    && (state.sampling.thinking || 'default') !== 'off';
 
   let totalCutByA = 0;
   el.contPanel.classList.remove('hidden');
@@ -1273,6 +1427,15 @@ async function runContinuations(variant) {
     statusSpan.textContent = 'streaming...';
     head.append(leftHead, statusSpan);
 
+    const thinkDetails = document.createElement('details');
+    thinkDetails.className = 'cont-think hidden';
+    const thinkSummary = document.createElement('summary');
+    thinkSummary.className = 'cont-think-summary';
+    thinkSummary.textContent = 'Think';
+    const thinkBody = document.createElement('div');
+    thinkBody.className = 'cont-think-body';
+    thinkDetails.append(thinkSummary, thinkBody);
+
     const body = document.createElement('div');
     if (effectivePrefix) {
       const prefixSpan = document.createElement('span');
@@ -1284,9 +1447,20 @@ async function runContinuations(variant) {
     genSpan.className = 'cont-generated';
     body.appendChild(genSpan);
 
-    item.append(head, body);
+    item.append(head, thinkDetails, body);
     el.contList.appendChild(item);
-    cards.push({ statusSpan, genSpan, cardCutBadge, cardCutCount: 0, tokenCount: 0 });
+    cards.push({
+      statusSpan,
+      genSpan,
+      cardCutBadge,
+      cardCutCount: 0,
+      tokenCount: 0,
+      thinkDetails,
+      thinkSummary,
+      thinkBody,
+      thinkChars: 0,
+      answerChars: 0
+    });
   }
 
   const samplingSnapshot = {
@@ -1295,51 +1469,92 @@ async function runContinuations(variant) {
     minPA: state.sampling.minPA,
     minPB: state.sampling.minPB
   };
-  const streamTopLogprobs = Math.max(1, Math.min(20, state.connection.topLogprobs || 20));
+  const streamTopLogprobs = logprobsUnsupported
+    ? 0
+    : Math.max(1, Math.min(20, state.connection.topLogprobs || 20));
+  if (logprobsUnsupported) el.contCutSummary.classList.add('hidden');
+  else el.contCutSummary.classList.remove('hidden');
+
+  const streamCard = async (card, topLogprobs, allowRetry = true) => {
+    try {
+      await streamContinuation(
+        state.connection,
+        {
+          mode: state.input.mode,
+          model: state.connection.model,
+          userPrompt: state.input.userPrompt,
+          assistantReply: effectivePrefix,
+          thinking: state.sampling.thinking || 'default',
+          extraBody: activeProfile.extra_body
+        },
+        {
+          temperature: state.sampling.temperature,
+          topP: state.sampling.topP ?? 1.0,
+          minP,
+          maxTokens,
+          topLogprobs,
+          excludeThinkingFromMaxTokens: excludeThinking
+        },
+        (delta, logprobEntry, isReasoning = false) => {
+          const res = createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot, card.tokenCount++, isReasoning);
+          if (isReasoning === true) {
+            card.thinkDetails.classList.remove('hidden');
+            if (res instanceof Node) {
+              card.thinkBody.appendChild(res);
+            } else {
+              card.thinkBody.appendChild(res.node);
+            }
+            card.thinkChars += delta.length;
+            card.thinkSummary.textContent = `Think (${card.thinkChars} chars)`;
+          } else {
+            if (res instanceof Node) {
+              card.genSpan.appendChild(res);
+            } else {
+              card.genSpan.appendChild(res.node);
+              if (res.cutByA) {
+                card.cardCutCount += 1;
+                totalCutByA += 1;
+                card.cardCutBadge.classList.remove('hidden');
+                card.cardCutBadge.textContent = `${card.cardCutCount} below A`;
+                el.contCutSummary.textContent = `${totalCutByA} below A cutoff`;
+              }
+            }
+            card.answerChars += delta.length;
+          }
+        },
+        contAbortController.signal
+      );
+      if (card.thinkChars > 0 && card.answerChars === 0) {
+        card.statusSpan.textContent = 'done (thinking only)';
+        const emptyAnswer = document.createElement('span');
+        emptyAnswer.className = 'cont-empty-answer';
+        emptyAnswer.textContent = '(No final answer yet — increase Max new tokens or open Think above)';
+        card.genSpan.appendChild(emptyAnswer);
+      } else {
+        card.statusSpan.textContent = 'done';
+      }
+    } catch (err) {
+      if (allowRetry && topLogprobs > 0 && isLogprobsUnsupportedError(err)) {
+        setLogprobsUnavailable(true, err.message);
+        el.contCutSummary.classList.add('hidden');
+        card.genSpan.innerHTML = '';
+        card.thinkBody.innerHTML = '';
+        card.thinkDetails.classList.add('hidden');
+        card.thinkSummary.textContent = 'Think';
+        card.thinkChars = 0;
+        card.answerChars = 0;
+        card.cardCutBadge.classList.add('hidden');
+        card.cardCutCount = 0;
+        card.tokenCount = 0;
+        await streamCard(card, 0, false);
+        return;
+      }
+      card.statusSpan.textContent = err.name === 'AbortError' ? 'stopped' : `error: ${err.message}`;
+    }
+  };
 
   try {
-    await Promise.all(
-      cards.map(async (card) => {
-        try {
-          await streamContinuation(
-            state.connection,
-            {
-              mode: state.input.mode,
-              model: state.connection.model,
-              userPrompt: state.input.userPrompt,
-              assistantReply: effectivePrefix,
-              extraBody: activeProfile.extra_body
-            },
-            {
-              temperature: state.sampling.temperature,
-              topP: state.sampling.topP ?? 1.0,
-              minP,
-              maxTokens,
-              topLogprobs: streamTopLogprobs
-            },
-            (delta, logprobEntry, isReasoning = false) => {
-              const res = createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot, card.tokenCount++, isReasoning);
-              if (res instanceof Node) {
-                card.genSpan.appendChild(res);
-              } else {
-                card.genSpan.appendChild(res.node);
-                if (res.cutByA) {
-                  card.cardCutCount += 1;
-                  totalCutByA += 1;
-                  card.cardCutBadge.classList.remove('hidden');
-                  card.cardCutBadge.textContent = `${card.cardCutCount} below A`;
-                  el.contCutSummary.textContent = `${totalCutByA} below A cutoff`;
-                }
-              }
-            },
-            contAbortController.signal
-          );
-          card.statusSpan.textContent = 'done';
-        } catch (err) {
-          card.statusSpan.textContent = err.name === 'AbortError' ? 'stopped' : `error: ${err.message}`;
-        }
-      })
-    );
+    await Promise.all(cards.map((card) => streamCard(card, streamTopLogprobs)));
   } finally {
     el.stopCont.classList.add('hidden');
     el.generateA.disabled = false;
@@ -1352,12 +1567,32 @@ async function runContinuations(variant) {
 function setPopoverOpen(open) {
   el.settingsPopover.classList.toggle('hidden', !open);
   el.settingsToggle.setAttribute('aria-expanded', String(open));
+  updateSettingsUIState();
+}
+
+function tryCloseSettingsPopover() {
+  if (isCheckingModels) return;
+  if (!hasValidConnectionSelection()) {
+    const proceed = window.confirm(
+      'No valid inference server or model is currently selected. Close settings anyway?'
+    );
+    if (!proceed) return;
+    setPopoverOpen(false);
+    setLiveStatus('error', 'No valid model');
+    showError('No valid inference server or model configured. Open Inference Server in the top-right pill to select a working endpoint.');
+    return;
+  }
+  setPopoverOpen(false);
 }
 
 el.settingsToggle.addEventListener('click', () => {
-  setPopoverOpen(el.settingsPopover.classList.contains('hidden'));
+  if (el.settingsPopover.classList.contains('hidden')) {
+    setPopoverOpen(true);
+  } else {
+    tryCloseSettingsPopover();
+  }
 });
-el.settingsClose.addEventListener('click', () => setPopoverOpen(false));
+el.settingsClose.addEventListener('click', () => tryCloseSettingsPopover());
 
 document.addEventListener('click', (e) => {
   if (
@@ -1365,19 +1600,32 @@ document.addEventListener('click', (e) => {
     !el.settingsPopover.contains(e.target) &&
     !el.settingsToggle.contains(e.target)
   ) {
-    setPopoverOpen(false);
+    tryCloseSettingsPopover();
   }
 });
 
 function readConnectionInputs() {
   state.connection.baseUrl = el.baseUrl.value.trim();
   state.connection.apiKey = el.apiKey.value;
-  state.connection.model = el.modelSelect.value || state.connection.model;
+  state.connection.model = el.modelSelect.value || '';
   state.connection.topLogprobs = Math.max(1, Math.min(100, parseInt(el.topLogprobs.value, 10) || 20));
   state.connection.useProxy = el.useProxy.checked;
-  el.headerModelName.textContent = state.connection.model || 'Select model';
+  updateHeaderPill();
   persist();
 }
+
+el.baseUrl.addEventListener('input', () => {
+  const currentUrl = el.baseUrl.value.trim().replace(/\/+$/, '');
+  if (currentUrl !== lastLoadedModelsUrl) {
+    hasValidModel = false;
+    setModelSelectPlaceholder('Click Refresh to load models');
+  }
+  updateSettingsUIState();
+});
+
+el.modelSelect.addEventListener('change', () => {
+  updateSettingsUIState();
+});
 
 el.profileSelect.addEventListener('change', () => {
   applyProfile(el.profileSelect.value, true);
@@ -1389,9 +1637,15 @@ el.refreshModels.addEventListener('click', () => {
   loadModelsList(false);
 });
 
-el.settingsApply.addEventListener('click', () => {
+el.settingsApply.addEventListener('click', async () => {
   readConnectionInputs();
+  resetLogprobsCapabilities();
   setPopoverOpen(false);
+  const currentUrl = (state.connection.baseUrl || '').replace(/\/+$/, '');
+  if (!el.modelSelect.value || currentUrl !== lastLoadedModelsUrl) {
+    await loadModelsList(true);
+    return;
+  }
   runInspect();
 });
 
@@ -1420,9 +1674,12 @@ el.assistantReply.addEventListener('input', () => {
 el.clearBoth.addEventListener('click', () => {
   state.input.userPrompt = '';
   state = syncManualReply(state, '');
+  state.branches = [];
+  state.activeBranchId = null;
   resetSequenceBuffer();
   el.userPrompt.value = '';
   el.assistantReply.value = '';
+  renderBranchBar();
   persist();
   scheduleInspect(150);
 });
@@ -1454,8 +1711,10 @@ el.undoToken.addEventListener('click', () => {
   runInspect();
 });
 
-el.sampleOne.addEventListener('click', () => handleSampleOne());
-el.runToggle.addEventListener('click', () => toggleRunLoop());
+el.sampleA?.addEventListener('click', () => handleSampleFromVariant('A'));
+el.sampleB?.addEventListener('click', () => handleSampleFromVariant('B'));
+el.fillA?.addEventListener('click', () => handleFillBranch('A'));
+el.fillB?.addEventListener('click', () => handleFillBranch('B'));
 
 // Sampling events (instant client-side recalculation, zero network calls)
 function bindSliderAndInput(slider, numInput, key, maxSlider) {
@@ -1481,11 +1740,32 @@ bindSliderAndInput(el.toppSlider, el.toppInput, 'topP', 1);
 bindSliderAndInput(el.minpaSlider, el.minpaInput, 'minPA', 1);
 bindSliderAndInput(el.minpbSlider, el.minpbInput, 'minPB', 1);
 
+el.thinkingModeToggle.querySelectorAll('button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.sampling.thinking = btn.dataset.thinking;
+    el.thinkingModeToggle.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    resetSequenceBuffer();
+    persist();
+    runInspect();
+  });
+});
+
+el.excludeThinkingMax.addEventListener('change', () => {
+  state.continuations.excludeThinkingFromMaxTokens = el.excludeThinkingMax.checked;
+  persist();
+});
+
 el.resetSampling.addEventListener('click', () => {
+  const previousThinking = state.sampling.thinking || 'default';
   state = resetSampling(state);
   syncControlsFromState();
   persist();
   renderComparison();
+  if ((state.sampling.thinking || 'default') !== previousThinking) {
+    resetSequenceBuffer();
+    runInspect();
+  }
 });
 
 // Continuations events
@@ -1621,6 +1901,77 @@ function handleRoll(which) {
   el.rollSummary.classList.remove('hidden');
 }
 
+async function runEmpiricalEstimate() {
+  empiricalAbortController?.abort();
+  const controller = new AbortController();
+  empiricalAbortController = controller;
+  const draws = parseInt(el.empiricalDraws?.value, 10) || 32;
+
+  el.empiricalRun.disabled = true;
+  el.empiricalStop?.classList.remove('hidden');
+  el.empiricalProgress?.classList.remove('hidden');
+  if (el.empiricalProgress) el.empiricalProgress.textContent = `0 / ${draws}`;
+  setLiveStatus('loading', 'Estimating ...');
+  showError('');
+
+  try {
+    const res = await estimateNextTokenEmpirical(
+      state.connection,
+      {
+        mode: state.input.mode,
+        model: state.connection.model,
+        userPrompt: state.input.userPrompt,
+        assistantReply: state.input.assistantReply,
+        thinking: state.sampling.thinking || 'default',
+        extraBody: activeProfile.extra_body,
+        temperature: state.sampling.temperature
+      },
+      { draws, concurrency: 4 },
+      (progress) => {
+        if (el.empiricalProgress) {
+          el.empiricalProgress.textContent = `${progress.completed} / ${progress.total}`;
+        }
+        setLiveStatus('loading', `Estimating ... ${progress.completed}/${progress.total}`);
+      },
+      controller.signal
+    );
+    if (controller.signal.aborted || empiricalAbortController !== controller) return;
+
+    lastTopLogprobs = res.topLogprobs || [];
+    empiricalMeta = { sampleCount: res.sampleCount, failedCount: res.failedCount, temperature: res.temperature };
+    el.modelInputJson.textContent = JSON.stringify(res.requestPayload, null, 2);
+    setLogprobsUnavailable(true);
+    renderComparison();
+    if (el.logprobsModeBubble) {
+      el.logprobsModeBubble.textContent = res.temperature !== state.sampling.temperature
+        ? `Empirical (${res.sampleCount}×, T=${res.temperature} → ${state.sampling.temperature})`
+        : `Empirical (${res.sampleCount}×, T=${res.temperature})`;
+    }
+    setLiveStatus('live', `Empirical · ${res.sampleCount} draws · ${Math.round(res.elapsedMs)} ms`);
+    return true;
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      setLiveStatus('idle', 'Stopped');
+    } else {
+      setLiveStatus('error', 'Error');
+      showError(err.message);
+    }
+    return false;
+  } finally {
+    if (empiricalAbortController === controller) {
+      el.empiricalRun.disabled = false;
+      el.empiricalStop?.classList.add('hidden');
+      el.empiricalProgress?.classList.add('hidden');
+      empiricalAbortController = null;
+    }
+  }
+}
+
+el.empiricalRun?.addEventListener('click', runEmpiricalEstimate);
+el.empiricalStop?.addEventListener('click', () => {
+  if (empiricalAbortController) empiricalAbortController.abort();
+});
+
 // Compare workspace logic
 let lastDiffResult = null;
 
@@ -1679,6 +2030,7 @@ async function runCompare() {
           userPrompt: promptA,
           assistantReply: '',
           topLogprobs: state.connection.topLogprobs,
+          thinking: state.sampling.thinking || 'default',
           extraBody: activeProfile.extra_body
         },
         null
@@ -1691,6 +2043,7 @@ async function runCompare() {
           userPrompt: promptB,
           assistantReply: '',
           topLogprobs: state.connection.topLogprobs,
+          thinking: state.sampling.thinking || 'default',
           extraBody: activeProfile.extra_body
         },
         null
@@ -1709,7 +2062,11 @@ async function runCompare() {
 
     setCompareStatus(`Compared ${diffResult.rows.length} tokens · JS divergence = ${diffResult.jsDivergence.toFixed(3)} bit (0 = identical, 1 = completely different)`);
   } catch (err) {
-    setCompareStatus(`Error: ${err.message}`, true);
+    if (isLogprobsUnsupportedError(err)) {
+      setCompareStatus('Logprobs are not supported by this model. Switch to a model with logprobs support to compare prompts.', true);
+    } else {
+      setCompareStatus(`Error: ${err.message}`, true);
+    }
   } finally {
     el.compareBtn.disabled = false;
     el.compareBtn.textContent = 'Compare Prompts';
@@ -1818,33 +2175,51 @@ const branchBar = document.getElementById('branch-bar');
 function renderBranchBar() {
   if (!branchBar) return;
 
-  const branches = state.branches || [];
-  branchBar.classList.toggle('hidden', branches.length <= 1);
-  if (branches.length <= 1) {
-    branchBar.innerHTML = '';
-    return;
+  const currentReply = state.input?.assistantReply || '';
+  if (!Array.isArray(state.branches) || state.branches.length === 0) {
+    state.branches = [{
+      id: 'main',
+      label: 'Main',
+      replyTokens: currentReply ? [currentReply] : [],
+      assistantReply: currentReply
+    }];
+    state.activeBranchId = 'main';
+  } else if (!state.branches.some(b => b.id === 'main')) {
+    state.branches.unshift({
+      id: 'main',
+      label: 'Main',
+      replyTokens: currentReply ? [currentReply] : [],
+      assistantReply: currentReply
+    });
+  }
+  if (!state.activeBranchId || !state.branches.some(b => b.id === state.activeBranchId)) {
+    state.activeBranchId = 'main';
   }
 
+  branchBar.classList.remove('hidden');
   branchBar.innerHTML = '';
-  branches.forEach(branch => {
+  state.branches.forEach(branch => {
     const tab = document.createElement('div');
     tab.className = `branch-tab${branch.id === state.activeBranchId ? ' active' : ''}`;
     tab.title = branch.assistantReply || '(empty)';
 
     const label = document.createElement('span');
     label.textContent = branch.label || branch.id;
+    tab.appendChild(label);
 
-    const deleteBtn = document.createElement('button');
-    deleteBtn.type = 'button';
-    deleteBtn.className = 'branch-tab-delete';
-    deleteBtn.textContent = '×';
-    deleteBtn.title = 'Close branch';
-    deleteBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      handleDeleteBranch(branch.id);
-    });
+    if (branch.id !== 'main') {
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'branch-tab-delete';
+      deleteBtn.textContent = '×';
+      deleteBtn.title = 'Close branch';
+      deleteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleDeleteBranch(branch.id);
+      });
+      tab.appendChild(deleteBtn);
+    }
 
-    tab.append(label, deleteBtn);
     tab.addEventListener('click', () => handleSwitchBranch(branch.id));
     branchBar.appendChild(tab);
   });
@@ -1852,6 +2227,9 @@ function renderBranchBar() {
 
 function handleForkFromToken(token) {
   if (!token) return;
+  if (el.assistantReply.value !== state.input.assistantReply) {
+    state = syncManualReply(state, el.assistantReply.value);
+  }
   state = forkBranch(state, token);
   el.assistantReply.value = state.input.assistantReply;
   persist();

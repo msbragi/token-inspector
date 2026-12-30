@@ -1,4 +1,4 @@
-# Guida per Neofiti a Token Inspector (v0.3)
+# Guida per Neofiti a Token Inspector (v0.4)
 
 🇬🇧 [English](guide.md) | 🇮🇹 **Italiano**
 
@@ -80,20 +80,20 @@ In alto a sinistra nella barra, clicca **`Compare`** (accanto a `Predict`):
 Gli LLM sono **autoregressivi**: ogni token che scelgono diventa parte del testo su cui calcoleranno il token successivo.
 
 - In **`Predict`**, passa il mouse su una riga della tabella (es. il 2° o 3° token candidato) e clicca l'icona **`⎇`** a destra:
-  - Appare una barretta compatta sopra *Assistant reply* con **`Main`** e **`Branch 2`**.
-  - Il token alternativo viene aggiunto a `Branch 2` e vedi subito come **tutta la classifica del passo successivo si trasforma**.
-  - Clicca tra **`Main`** e **`Branch 2`** per confrontare al volo i due futuri alternativi (e **`×`** per chiudere un ramo).
+  - **`Main`** resta sempre visibile in posizione 0 sopra *Assistant reply*, mentre ogni biforcazione crea **`Branch 1`**, **`Branch 2`**, …
+  - Il token alternativo viene aggiunto a `Branch 1` e vedi subito come **tutta la classifica del passo successivo si trasforma**.
+  - Usa **`+ 1 random`** oppure **`▶ Fill branch`** dentro la card **A** o **B** per far crescere ogni ramo token per token (fermandolo quando vuoi con **`■ Stop`**) e clicca tra **`Main`** e **`Branch 1`** per confrontare i futuri alternativi (e **`×`** per chiudere un ramo).
 
 ---
 
-## 6. Modelli che ragionano: blocco `<think>` vs `Answer`
+## 6. Modelli che ragionano (`Thinking`) e Fallback senza `logprobs`
 
-I modelli moderni con ragionamento (es. Qwen3, DeepSeek-R1) producono prima un blocco interno di ragionamento (`<think>...</think>`) e poi la risposta finale.
+I modelli moderni con ragionamento (es. Gemma 4, Qwen3/4, NemoChonk, DeepSeek-R1) producono prima un blocco interno di ragionamento e poi la risposta finale.
 
-- Quando usi un modello di questo tipo (in modalità **Chat · direct reply** o su stream con `reasoning_content`), Token Inspector separa automaticamente la sequenza in due blocchi:
-  - **`▼ Think`** (collassabile, con la sua entropia media `H`).
-  - **`Answer`** (con la sua entropia media `H`, spesso molto più bassa perché il modello ha già "risolto" il problema ragionando!).
-- Cliccando un token dentro **`Think`**, appare il pulsante **`Truncate here & inspect`**: taglia il ragionamento a quel punto, chiude `</think>` e ti fa vedere immediatamente come cambiano le probabilità della risposta finale quando il modello pensa "a metà"!
+- **Controllo `Thinking` in `Sampling`:** scegli tra **`Default`** (comportamento nativo del server), **`On`** e **`Off`** (invia `chat_template_kwargs: { enable_thinking: false }`). Ad esempio, su Gemma 4 con prefisso vuoto, `Default` apre con il token nativo `<|channel>`, mentre **`Off`** mostra subito i token della risposta vera.
+- **`Think` collassabile ed `Exclude thinking`:** nelle card di **`Generate A` / `Generate B`**, il ragionamento viene tenuto separato in un blocco chiuso **`▸ Think (N chars)`** sopra la risposta. Lasciando attiva la spunta **`Exclude thinking`**, `Max new tokens` conta solo i token della risposta finale anche se il ragionamento è lungo.
+- **Campionare nel branch attivo:** clicca qualsiasi riga della tabella, premi **`+ 1 random`** nella card **A** o **B** per estrarre 1 token casuale, oppure **`▶ Fill branch`** per avanzare dal vivo token per token (vedendo tabella e grafico aggiornarsi a ogni passo, con fallback automatico in streaming sui motori senza `logprobs` o `prefill`).
+- **Motori senza `logprobs`:** se un engine rifiuta `logprobs`, Token Inspector mostra **`Logprobs not available`** in alto, lascia funzionare **`Generate A/B`** normalmente e mette a disposizione la barra **`Estimate`** (`16 / 32 / 64` estrazioni stocastiche alla `Temperature` impostata) per stimare empiricamente la distribuzione (con spunta **`Auto`** opzionale, disattivata di default).
 
 ---
 
@@ -103,4 +103,4 @@ I modelli moderni con ragionamento (es. Qwen3, DeepSeek-R1) producono prima un b
 2. **La trappola dello spazio finale:** vai in **`Compare`**, metti `Scrivi una storia su un` in A, clicca **`Copy A → B`**, aggiungi uno spazio in fondo a B e confronta!
 3. **Effetto `Min-p` dal vivo:** apri **`Chart`** in modalità **`Log`**, muovi `Min-p A` da `0.05` a `0.2` e premi **`Roll 100× A`** vs **`Roll 100× B`**.
 4. **Mappa di calore di un racconto:** fai **`Generate B`** su una breve storia e passa tra **`Plain` → `Heatmap` → `BPE`** per vedere dove il modello "improvvisa" (rosso) e dove va in automatico (verde).
-5. **Bivio *What-if*:** su una frase aperta, clicca **`⎇`** sul 3° candidato della tabella e salta tra **`Main`** e **`Branch 2`** per vedere l'effetto farfalla autoregressivo.
+5. **Bivio *What-if*:** su una frase aperta, clicca **`⎇`** sul 3° candidato della tabella, fai crescere **`Branch 1`** con **`▶ Fill branch`** sulla card **B** e salta tra **`Main`** e **`Branch 1`** per vedere l'effetto farfalla autoregressivo.

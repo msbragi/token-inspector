@@ -23,11 +23,13 @@ export function createDefaultState() {
       temperature: 1.0,
       topP: 1.0,
       minPA: 0.05,
-      minPB: 0.005
+      minPB: 0.005,
+      thinking: 'default'
     },
     continuations: {
       count: 4,
       maxNewTokens: 64,
+      excludeThinkingFromMaxTokens: true,
       running: false,
       items: []
     },
@@ -88,7 +90,8 @@ export function resetSampling(state) {
     temperature: 1.0,
     topP: 1.0,
     minPA: 0.05,
-    minPB: 0.005
+    minPB: 0.005,
+    thinking: 'default'
   };
   return newState;
 }
@@ -189,6 +192,30 @@ export function clearState() {
 
 // Pure Branching Helpers (Phase 4A)
 
+function ensureMainBranch(state) {
+  if (!Array.isArray(state.branches)) state.branches = [];
+  const currentReply = state.input?.assistantReply || '';
+  if (!Array.isArray(state.input.replyTokens) || state.input.replyTokens.join('') !== currentReply) {
+    state.input.replyTokens = currentReply ? [currentReply] : [];
+  }
+  const mainIdx = state.branches.findIndex(b => b.id === 'main');
+  if (mainIdx === -1) {
+    state.branches.unshift({
+      id: 'main',
+      label: 'Main',
+      replyTokens: [...state.input.replyTokens],
+      assistantReply: currentReply
+    });
+  } else if (mainIdx > 0) {
+    const [mainBranch] = state.branches.splice(mainIdx, 1);
+    mainBranch.label = 'Main';
+    state.branches.unshift(mainBranch);
+  }
+  if (!state.activeBranchId || !state.branches.some(b => b.id === state.activeBranchId)) {
+    state.activeBranchId = 'main';
+  }
+}
+
 function syncActiveBranchSnapshot(state) {
   if (!Array.isArray(state.branches) || !state.activeBranchId) return;
   const active = state.branches.find(b => b.id === state.activeBranchId);
@@ -200,21 +227,13 @@ function syncActiveBranchSnapshot(state) {
 
 /**
  * Forks a new branch from the current reply (or truncated at atIndex).
- * On the first fork, preserves the current reply as "Main" so the user can always switch back.
+ * Always keeps "Main" at index 0 and numbers extra branches starting from Branch 1.
  */
 export function forkBranch(state, token, atIndex = null) {
   const newState = JSON.parse(JSON.stringify(state));
-  if (!Array.isArray(newState.branches)) newState.branches = [];
-
-  if (newState.branches.length === 0) {
-    newState.branches.push({
-      id: 'main',
-      label: 'Main',
-      replyTokens: [...newState.input.replyTokens],
-      assistantReply: newState.input.assistantReply
-    });
-    newState.activeBranchId = 'main';
-  } else {
+  const hadBranches = Array.isArray(newState.branches) && newState.branches.length > 0;
+  ensureMainBranch(newState);
+  if (hadBranches) {
     syncActiveBranchSnapshot(newState);
   }
 
@@ -223,13 +242,18 @@ export function forkBranch(state, token, atIndex = null) {
     sourceTokens = sourceTokens.slice(0, atIndex);
   }
 
+  const maxBranchNum = newState.branches.reduce((max, b) => {
+    const m = /^Branch\s+(\d+)$/.exec(b.label || '');
+    return m ? Math.max(max, parseInt(m[1], 10)) : max;
+  }, 0);
+
   const newBranchId = 'branch-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
   const newTokens = [...sourceTokens];
   if (token) newTokens.push(token);
 
   const newBranch = {
     id: newBranchId,
-    label: `Branch ${newState.branches.length + 1}`,
+    label: `Branch ${maxBranchNum + 1}`,
     replyTokens: newTokens,
     assistantReply: newTokens.join('')
   };
@@ -247,7 +271,7 @@ export function forkBranch(state, token, atIndex = null) {
  */
 export function switchBranch(state, branchId) {
   const newState = JSON.parse(JSON.stringify(state));
-  if (!Array.isArray(newState.branches)) newState.branches = [];
+  ensureMainBranch(newState);
 
   syncActiveBranchSnapshot(newState);
 
@@ -261,11 +285,12 @@ export function switchBranch(state, branchId) {
 }
 
 /**
- * Deletes a branch safely, always keeping at least 1 branch.
+ * Deletes a branch safely. Main (index 0) cannot be deleted.
  */
 export function deleteBranch(state, branchId) {
   const newState = JSON.parse(JSON.stringify(state));
-  if (!Array.isArray(newState.branches) || newState.branches.length <= 1) {
+  ensureMainBranch(newState);
+  if (branchId === 'main' || newState.branches.length <= 1) {
     return newState;
   }
 

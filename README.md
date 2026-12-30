@@ -16,9 +16,10 @@ Inspired by **Salvatore Sanfilippo**'s (**antirez**) **DwarfStar / Predict** —
 - **Entropy (`H`), Perplexity (`PPL`), Surprisal & `Heatmap` / `BPE` views:** displays Shannon entropy and perplexity (`2^H`) inline for `Base`, `After A`, and `After B` (with `?` tooltip noting top-K lower bounds), UTF-8 hex bytes & surprisal in the token popover, and a 3-way `Plain | Heatmap | BPE` toggle on generated continuations and sequences.
 - **Live Distribution Curve (`Chart`) & Monte Carlo `Roll 100×`:** collapsible pure-SVG probability curve above the table with `Lin | Log` scale toggle, live A/B cutoff markers, and 100-draw client-side sampling simulation comparing empirical vs theoretical frequencies.
 - **A/B Prompt Diff (`Predict | Compare` mode):** topbar workspace switch to inspect two prompts in parallel (preserving exact whitespace to test the *trailing space trap*), showing Jensen-Shannon divergence and a `Δp` diff table.
-- **Lightweight What-If Branching (`⎇`):** fork an alternative path from any candidate token in the table with a compact branch strip (`Main | Branch 2 | ...`) that appears only when branches exist.
-- **Auto-Adaptive Reasoning (`<think>`) Inspector:** detects `reasoning_content` and inline `<think>...</think>` blocks, separating collapsible `Think` vs `Answer` sections with average entropy badges and a `Truncate here & inspect` prefill action.
-- **DwarfStar-style probability table & streaming continuations:** raw/relative probability bars, `After A` / `After B`, inline cutoff dividers, search/filter (`All`, `Kept by A`, `Kept by B`, `Diff B − A`), `Load more` (up to `top_logprobs = 100`), and parallel streaming `Generate A` / `Generate B` highlighting tokens below A's cutoff.
+- **Lightweight What-If Branching (`⎇`):** fork alternative paths from any candidate token in the table with **`Main`** always anchored above the reply and forks numbered **`Branch 1`**, **`Branch 2`**, …, each growable directly via **`+ 1 random`** or **`▶ Fill branch`** on card A or B.
+- **Auto-Adaptive Reasoning (`<think>`) Inspector & `Thinking` controls:** detects `reasoning_content` and inline `<think>...</think>` blocks (putting reasoning in collapsible `Think` sections inside `Generate A/B` cards as well), provides a **`Thinking` (`Default | On | Off`)** toggle in `Sampling`, and an **`Exclude thinking`** option so `Max new tokens` counts only answer tokens.
+- **No-logprobs graceful fallback & Empirical Estimator:** if an inference engine rejects `logprobs` (e.g., Strata's `NemoChonk-Nano-95B-A7B`), Token Inspector flags **`Logprobs not available`** in the topbar, keeps `Generate A/B` working without `logprobs`, and offers an opt-in **Empirical Estimator** (`16 / 32 / 64` stochastic draws at the configured `Temperature`) to populate the table, `Min-p A/B` cards, and chart.
+- **DwarfStar-style probability table, A/B branch sampling & streaming continuations:** raw/relative probability bars, `After A` / `After B`, inline cutoff dividers, **`+ 1 random`** and live token-by-token **`▶ Fill branch`** on both A and B cards, search/filter (`All`, `Kept by A`, `Kept by B`, `Diff B − A`), `Load more` (up to `top_logprobs = 100`), and parallel streaming `Generate A` / `Generate B` highlighting tokens below A's cutoff.
 - **Multi-engine JSONC profiles (`config.json`):** supports `//` and `/* */` comments, automatic persistence of `active_profile`, true assistant prefill (`llama.cpp` / `vLLM`), and single-pass **Generate & Inspect** fallback for engines whose chat template closes assistant turns (e.g. `Strata`).
 
 ## Quick Start
@@ -113,6 +114,7 @@ GOOS=linux   GOARCH=amd64 go build -o bin/token-inspector-linux ./cmd/token-insp
 │           ├── diff.js             # A/B Prompt Diff & Jensen-Shannon divergence
 │           ├── reasoning.js        # <think> / reasoning_content parser & prefill builder
 │           ├── api.js              # OpenAI-compatible client & SSE parser
+│           ├── empirical.js        # Stochastic empirical next-token estimator (no-logprobs fallback)
 │           ├── state.js            # State, branching helpers & localStorage persistence
 │           └── ui.js               # Interactive UI wiring
 ├── guides/                         # User guides (EN / IT)

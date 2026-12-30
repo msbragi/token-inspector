@@ -30,7 +30,7 @@
           <button type="button" class="mode-btn active" data-mode="predict">Predict</button>
           <button type="button" class="mode-btn" data-mode="compare">Compare</button>
         </div>
-        <span class="version-pill">v0.3</span>
+        <span class="version-pill">v0.4</span>
       </div>
 
       <div class="topbar-right">
@@ -64,12 +64,18 @@
           </div>
         </div>
 
+        <div id="logprobs-unavailable-pill" class="logprobs-pill hidden" role="status">
+          <span>Logprobs not available</span>
+          <span id="logprobs-mode-bubble" class="logprobs-bubble" tabindex="0" data-tip="This inference engine does not expose logprobs. Generate A/B works without logprobs, and you can estimate next-token probabilities empirically using stochastic T=1.0 draws.">Empirical fallback</span>
+        </div>
+
         <div class="connection-wrap">
         <button id="settings-toggle" type="button" class="model-pill" aria-expanded="false" aria-controls="settings-popover">
           <span id="header-model-name">Connecting...</span>
           <span class="caret">▾</span>
         </button>
 
+        <div id="settings-backdrop" class="settings-backdrop hidden" aria-hidden="true"></div>
         <div id="settings-popover" class="settings-popover hidden" role="dialog" aria-label="Connection settings">
           <div class="popover-header">
             <strong>Inference Server</strong>
@@ -155,8 +161,7 @@
         <div class="card-header">
           <h2 id="input-heading">Input</h2>
           <select id="input-mode" class="select-sm" aria-label="Input mode">
-            <option value="chat-prefill">Chat · assistant prefill</option>
-            <option value="chat-direct">Chat · direct reply</option>
+            <option value="chat-prefill">Chat</option>
             <option value="raw">Raw completion</option>
           </select>
         </div>
@@ -172,23 +177,18 @@
         <div class="field-group">
           <div class="field-label-row">
             <label for="assistant-reply">Assistant reply so far <span id="prefill-badge" class="prefill-badge hidden">prefill off</span></label>
-            <button id="undo-token" type="button" class="link-btn">Undo token</button>
+            <div class="field-actions">
+              <button id="undo-token" type="button" class="link-btn">Undo token</button>
+              <button id="clear-reply" type="button" class="link-btn">Clear reply</button>
+            </div>
           </div>
           <div id="branch-bar" class="branch-bar hidden"></div>
           <textarea id="assistant-reply" rows="4" placeholder="Optional prefix to continue from..."></textarea>
         </div>
 
         <p id="mode-hint" class="helper-text">
-          Assistant prefill continues directly from your reply prefix via /chat/completions.
+          Chat mode continues from your reply prefix via /chat/completions.
         </p>
-
-        <div class="action-bar">
-          <div class="action-left">
-            <button id="sample-one" type="button" class="btn-primary">Sample one</button>
-            <button id="run-toggle" type="button" class="btn-secondary">▶ Run</button>
-          </div>
-          <button id="clear-reply" type="button" class="link-btn">Clear reply</button>
-        </div>
 
         <details class="model-input-details">
           <summary>
@@ -235,9 +235,17 @@
           <input id="minpb-input" type="number" min="0" max="1" step="0.005" class="num-input" aria-label="Min-p B" />
         </div>
 
+        <div class="sampling-toggle-row">
+          <div class="slider-label"><strong>Thinking</strong></div>
+          <div class="seq-mode-toggle" id="thinking-mode-toggle" role="group" aria-label="Thinking mode">
+            <button type="button" class="seq-mode-btn active" data-thinking="default">Default</button>
+            <button type="button" class="seq-mode-btn" data-thinking="on">On</button>
+            <button type="button" class="seq-mode-btn" data-thinking="off">Off</button>
+          </div>
+        </div>
+
         <p class="helper-text sampling-note">
           Min-p keeps tokens whose probability is at least this fraction of the leader's.
-          <strong>Sample one</strong> and <strong>Run</strong> use <strong>A</strong>.
         </p>
       </section>
     </div>
@@ -253,6 +261,24 @@
       </div>
 
       <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+      <div id="empirical-bar" class="empirical-bar hidden">
+        <span id="empirical-bar-text">Logprobs not available on this model — estimating next-token distribution empirically (T=1.0):</span>
+        <div class="empirical-bar-controls">
+          <label class="checkbox-field">
+            <input id="empirical-auto" type="checkbox" />
+            <span>Auto</span>
+          </label>
+          <select id="empirical-draws" class="select-sm" aria-label="Empirical sample count">
+            <option value="16">16</option>
+            <option value="32" selected>32</option>
+            <option value="64">64</option>
+          </select>
+          <button id="empirical-run" type="button" class="btn-primary btn-sm">Estimate</button>
+          <button id="empirical-stop" type="button" class="btn-danger-sm hidden">Stop</button>
+          <span id="empirical-progress" class="empirical-progress hidden"></span>
+        </div>
+      </div>
 
       <!-- Comparison Summary Cards A vs B -->
       <div class="compare-grid">
@@ -271,6 +297,10 @@
             <span id="card-a-meta">—</span>
             <span id="card-a-trunc" class="ratio-pill hidden"></span>
           </div>
+          <div class="compare-card-footer">
+            <button id="sample-a" type="button" class="btn-soft-a btn-xs" title="Sample 1 random token using A and append to the current branch">+ 1 random</button>
+            <button id="fill-a" type="button" class="btn-soft-a btn-xs" title="Step token-by-token using A into the current branch (click Stop anytime)">▶ Fill branch</button>
+          </div>
         </div>
 
         <div class="compare-card compare-card-b">
@@ -287,6 +317,10 @@
           <div class="compare-meta">
             <span id="card-b-meta">—</span>
             <span id="card-b-trunc" class="ratio-pill hidden"></span>
+          </div>
+          <div class="compare-card-footer">
+            <button id="sample-b" type="button" class="btn-soft-b btn-xs" title="Sample 1 random token using B and append to the current branch">+ 1 random</button>
+            <button id="fill-b" type="button" class="btn-soft-b btn-xs" title="Step token-by-token using B into the current branch (click Stop anytime)">▶ Fill branch</button>
           </div>
         </div>
       </div>
@@ -305,6 +339,10 @@
         <label class="inline-field">
           <span>Max new tokens</span>
           <input id="cont-max-tokens" type="number" min="1" max="512" value="64" class="num-input num-sm" />
+        </label>
+        <label class="checkbox-field" title="Count Max new tokens on answer tokens only, excluding reasoning/thinking tokens">
+          <input id="exclude-thinking-max" type="checkbox" checked />
+          <span>Exclude thinking</span>
         </label>
         <div class="cont-buttons">
           <button id="generate-a" type="button" class="btn-soft-a">Generate A</button>

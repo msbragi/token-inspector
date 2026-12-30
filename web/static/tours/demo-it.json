@@ -31,8 +31,8 @@
       "action": "select",
       "target": "#input-mode",
       "value": "chat-prefill",
-      "title": "Chat · assistant prefill",
-      "message": "Selezioniamo l'assistant prefill per continuare direttamente da un prefisso scelto da noi.",
+      "title": "Modalità Chat",
+      "message": "Selezioniamo la modalità Chat per continuare direttamente da un prefisso scelto da noi.",
       "waitAfterMs": 1800
     },
     {
@@ -165,14 +165,14 @@
     {
       "id": "17_sample_one",
       "action": "click",
-      "target": "#sample-one",
+      "target": "#sample-a",
       "waitFor": {
         "selector": "#live-status-text",
         "textContains": "Live",
         "settleMs": 650
       },
-      "title": "Sample one",
-      "message": "Estraiamo un singolo token con il filtro A e lo aggiungiamo al prefisso, aggiornando subito la classifica successiva.",
+      "title": "+ 1 random (A)",
+      "message": "Estraiamo un singolo token casuale dalla card A (oppure usa ▶ Fill branch per avanzare dal vivo token per token) e lo aggiungiamo al branch attivo.",
       "waitAfterMs": 3000
     },
     {

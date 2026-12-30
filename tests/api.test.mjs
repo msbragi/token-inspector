@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { buildRequestTarget, buildInspectPayload, parseInspectResponse, parseSseLines } from '../web/static/js/api.js';
+import { applyThinkingExtraBody, buildRequestTarget, buildInspectPayload, parseInspectResponse, parseSseLines, streamContinuation } from '../web/static/js/api.js';
 
 describe('buildRequestTarget', () => {
   it('should return proxy URL and X-Target-URL header when useProxy is true', () => {
@@ -13,6 +13,27 @@ describe('buildRequestTarget', () => {
     const result = buildRequestTarget('http://127.0.0.1:8080/v1', '/chat/completions', false);
     assert.strictEqual(result.url, 'http://127.0.0.1:8080/v1/chat/completions');
     assert.deepStrictEqual(result.headers, {});
+  });
+});
+
+describe('applyThinkingExtraBody', () => {
+  it('should leave extra body unchanged by default', () => {
+    const extraBody = { top_p: 0.9 };
+    assert.strictEqual(applyThinkingExtraBody(extraBody, 'default'), extraBody);
+  });
+
+  it('should enable thinking and preserve existing chat template kwargs', () => {
+    const result = applyThinkingExtraBody({ chat_template_kwargs: { custom: 'value' } }, 'on');
+    assert.deepStrictEqual(result, {
+      chat_template_kwargs: { custom: 'value', enable_thinking: true }
+    });
+  });
+
+  it('should disable thinking when requested', () => {
+    const result = applyThinkingExtraBody(undefined, 'off');
+    assert.deepStrictEqual(result, {
+      chat_template_kwargs: { enable_thinking: false }
+    });
   });
 });
 
@@ -82,6 +103,29 @@ describe('buildInspectPayload', () => {
     assert.strictEqual(result.body.max_tokens, 1);
     assert.strictEqual(result.body.temperature, 1.0);
     assert.strictEqual(result.body.logprobs, 20);
+  });
+
+  it('should apply thinking off and on to chat payloads', () => {
+    const off = buildInspectPayload({
+      mode: 'chat-prefill',
+      model: 'test-model',
+      userPrompt: 'Write a story.',
+      assistantReply: '',
+      topLogprobs: 20,
+      thinking: 'off'
+    });
+    assert.deepStrictEqual(off.body.chat_template_kwargs, { enable_thinking: false });
+
+    const on = buildInspectPayload({
+      mode: 'chat-direct',
+      model: 'test-model',
+      userPrompt: 'Write a story.',
+      assistantReply: 'Once upon a time',
+      topLogprobs: 20,
+      thinking: 'on',
+      extraBody: { chat_template_kwargs: { custom: 'value' } }
+    });
+    assert.deepStrictEqual(on.body.chat_template_kwargs, { custom: 'value', enable_thinking: true });
   });
 
   it('should throw error for unknown mode', () => {
@@ -260,5 +304,53 @@ describe('parseSseLines', () => {
 
     assert.strictEqual(result.lines.length, 0);
     assert.strictEqual(result.remaining, buffer);
+  });
+});
+
+describe('streamContinuation', () => {
+  it('should cap answer chunks while excluding reasoning chunks', async () => {
+    const events = [
+      'data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}\n',
+      'data: {"choices":[{"delta":{"content":"one"}}]}\n',
+      'data: {"choices":[{"delta":{"content":"two"}}]}\n',
+      'data: {"choices":[{"delta":{"content":"three"}}]}\n'
+    ];
+    let request;
+    const fetchImpl = async (url, options) => {
+      request = { url, options };
+      const encoder = new TextEncoder();
+      let index = 0;
+      return {
+        ok: true,
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (index >= events.length) return { done: true };
+                return { done: false, value: encoder.encode(events[index++]) };
+              },
+              releaseLock() {}
+            };
+          }
+        }
+      };
+    };
+    const deltas = [];
+
+    await streamContinuation(
+      { baseUrl: 'http://example.test/v1', useProxy: false },
+      { mode: 'chat-prefill', model: 'test-model', userPrompt: 'Write a story.' },
+      { maxTokens: 2, thinkingHeadroom: 128, excludeThinkingFromMaxTokens: true },
+      (token, logprob, isReasoning) => deltas.push({ token, isReasoning }),
+      undefined,
+      fetchImpl
+    );
+
+    assert.strictEqual(JSON.parse(request.options.body).max_tokens, 130);
+    assert.deepStrictEqual(deltas, [
+      { token: 'thinking', isReasoning: true },
+      { token: 'one', isReasoning: false },
+      { token: 'two', isReasoning: false }
+    ]);
   });
 });

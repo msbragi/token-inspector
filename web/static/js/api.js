@@ -27,12 +27,53 @@ export function buildRequestTarget(baseUrl, path, useProxy) {
   }
 }
 
+/**
+ * Return whether an error reports that logprobs are unsupported.
+ * @param {Error|string|null|undefined} err - Error or error message
+ * @returns {boolean} True for logprobs/top_logprobs support errors
+ */
+export function isLogprobsUnsupportedError(err) {
+  let message;
+  if (typeof err === 'string') {
+    message = err;
+  } else if (err && typeof err === 'object' && typeof err.message === 'string') {
+    message = err.message;
+  } else {
+    return false;
+  }
+
+  if (!message || /\bAbortError\b/i.test(message)) return false;
+  if (err && typeof err === 'object' && err.name === 'AbortError') return false;
+  if (/\bHTTP\s+(?:401|403|500)\b/i.test(message)) return false;
+
+  const mentionsLogprobs = /(?:top_logprobs|logprobs)/i.test(message);
+  const mentionsUnsupported = /(?:unsupported|not\s+supported|unrecognized|invalid|not\s+allowed|does\s+not\s+support)/i.test(message);
+  return mentionsLogprobs && mentionsUnsupported;
+}
+
 function withAuthHeaders(headers, apiKey) {
   const out = { ...headers, 'Content-Type': 'application/json' };
   if (apiKey && apiKey.trim()) {
     out['Authorization'] = `Bearer ${apiKey.trim()}`;
   }
   return out;
+}
+
+/**
+ * Apply the requested thinking mode to chat template kwargs.
+ * @param {Object} [extraBody] - Extra API request fields
+ * @param {string} [thinking] - 'on', 'off', or another default value
+ * @returns {Object} Extra body with enable_thinking when explicitly requested
+ */
+export function applyThinkingExtraBody(extraBody, thinking) {
+  if (thinking !== 'on' && thinking !== 'off') return extraBody;
+  return {
+    ...(extraBody || {}),
+    chat_template_kwargs: {
+      ...(extraBody?.chat_template_kwargs || {}),
+      enable_thinking: thinking === 'on'
+    }
+  };
 }
 
 /**
@@ -57,7 +98,7 @@ function filterExtraBody(extraBody, hasAssistantReply) {
   return out;
 }
 
-export function buildInspectPayload({ mode, model, userPrompt, assistantReply, topLogprobs, extraBody }) {
+export function buildInspectPayload({ mode, model, userPrompt, assistantReply, topLogprobs, extraBody, thinking }) {
   const base = {
     model,
     max_tokens: 1,
@@ -71,18 +112,20 @@ export function buildInspectPayload({ mode, model, userPrompt, assistantReply, t
     if (assistantReply) {
       messages.push({ role: 'assistant', content: assistantReply });
     }
+    const thinkingBody = applyThinkingExtraBody(extraBody, thinking);
     return {
       path: '/chat/completions',
-      body: { ...base, ...filterExtraBody(extraBody, Boolean(assistantReply)), messages }
+      body: { ...base, ...filterExtraBody(thinkingBody, Boolean(assistantReply)), messages }
     };
   } else if (mode === 'chat-direct') {
     const messages = [
       { role: 'user', content: userPrompt },
       { role: 'assistant', content: '<think>\n</think>\n' + (assistantReply || '') }
     ];
+    const thinkingBody = applyThinkingExtraBody(extraBody, thinking);
     return {
       path: '/chat/completions',
-      body: { ...base, ...filterExtraBody(extraBody, true), messages }
+      body: { ...base, ...filterExtraBody(thinkingBody, true), messages }
     };
   } else if (mode === 'raw') {
     return {
@@ -241,6 +284,7 @@ export async function generateAndInspect(config, input, params, signal, fetchImp
     messages.push({ role: 'assistant', content: input.assistantReply });
   }
 
+  const includeLogprobs = params.includeLogprobs !== false;
   const body = {
     model: input.model,
     messages,
@@ -248,10 +292,16 @@ export async function generateAndInspect(config, input, params, signal, fetchImp
     temperature: params.temperature ?? 1.0,
     top_p: params.topP ?? 1.0,
     ...(params.minP !== undefined && { min_p: params.minP }),
-    logprobs: true,
-    top_logprobs: input.topLogprobs ?? 20,
-    ...filterExtraBody(input.extraBody, Boolean(input.assistantReply) || mode === 'chat-direct')
+    ...(includeLogprobs ? { logprobs: true, top_logprobs: input.topLogprobs ?? 20 } : {}),
+    ...filterExtraBody(
+      applyThinkingExtraBody(input.extraBody, input.thinking),
+      Boolean(input.assistantReply) || mode === 'chat-direct'
+    )
   };
+  if (!includeLogprobs) {
+    delete body.logprobs;
+    delete body.top_logprobs;
+  }
 
   const { url, headers } = buildRequestTarget(config.baseUrl, '/chat/completions', config.useProxy);
   const startedAt = Date.now();
@@ -270,23 +320,37 @@ export async function generateAndInspect(config, input, params, signal, fetchImp
 
   const json = await response.json();
   const choice = json.choices?.[0];
-  const contentList = choice?.logprobs?.content;
-  if (!Array.isArray(contentList) || contentList.length === 0) {
-    throw new Error('Response missing per-token logprobs.content');
+  let steps;
+
+  if (includeLogprobs) {
+    const contentList = choice?.logprobs?.content;
+    if (!Array.isArray(contentList) || contentList.length === 0) {
+      throw new Error('Response missing per-token logprobs.content');
+    }
+
+    steps = contentList.map((entry) => ({
+      token: entry.token,
+      logprob: entry.logprob,
+      topLogprobs: (entry.top_logprobs || []).map((item) => ({
+        token: item.token,
+        logprob: item.logprob,
+        bytes: item.bytes || []
+      }))
+    }));
+  } else {
+    const reasoning = choice?.message?.reasoning_content;
+    const content = choice?.message?.content;
+    steps = [];
+    if (typeof reasoning === 'string' && reasoning.length > 0) {
+      steps.push({ token: reasoning, logprob: null, topLogprobs: [], isReasoning: true });
+    }
+    if (typeof content === 'string' && content.length > 0) {
+      steps.push({ token: content, logprob: null, topLogprobs: [], isReasoning: false });
+    }
   }
 
-  const steps = contentList.map((entry) => ({
-    token: entry.token,
-    logprob: entry.logprob,
-    topLogprobs: (entry.top_logprobs || []).map((item) => ({
-      token: item.token,
-      logprob: item.logprob,
-      bytes: item.bytes || []
-    }))
-  }));
-
   return {
-    content: choice?.message?.content || steps.map((s) => s.token).join(''),
+    content: choice?.message?.content || '',
     steps,
     usage: json.usage || {},
     elapsedMs: Date.now() - startedAt,
@@ -362,6 +426,10 @@ export async function streamContinuation(config, input, params, onDelta, signal,
   let path = '/chat/completions';
   let body;
 
+  const maxTokens = params.maxTokens ?? 64;
+  const excludeThinking = params.excludeThinkingFromMaxTokens && mode !== 'raw';
+  let localController;
+
   if (mode === 'raw') {
     path = '/completions';
     body = {
@@ -370,7 +438,7 @@ export async function streamContinuation(config, input, params, onDelta, signal,
       stream: true,
       temperature: params.temperature ?? 1.0,
       top_p: params.topP ?? 1.0,
-      max_tokens: params.maxTokens ?? 64,
+      max_tokens: maxTokens,
       ...(params.minP !== undefined && { min_p: params.minP }),
       ...(params.topLogprobs ? { logprobs: params.topLogprobs } : {})
     };
@@ -387,20 +455,29 @@ export async function streamContinuation(config, input, params, onDelta, signal,
       stream: true,
       temperature: params.temperature ?? 1.0,
       top_p: params.topP ?? 1.0,
-      max_tokens: params.maxTokens ?? 64,
+      max_tokens: maxTokens + (excludeThinking ? (params.thinkingHeadroom ?? 4096) : 0),
       ...(params.minP !== undefined && { min_p: params.minP }),
       ...(params.topLogprobs ? { logprobs: true, top_logprobs: params.topLogprobs } : {}),
-      ...filterExtraBody(input.extraBody, Boolean(input.assistantReply) || mode === 'chat-direct')
+      ...filterExtraBody(
+        applyThinkingExtraBody(input.extraBody, input.thinking),
+        Boolean(input.assistantReply) || mode === 'chat-direct'
+      )
     };
   }
 
   const { url, headers } = buildRequestTarget(config.baseUrl, path, config.useProxy);
 
+  if (excludeThinking) {
+    localController = new AbortController();
+    if (signal?.aborted) localController.abort(signal.reason);
+    signal?.addEventListener('abort', () => localController.abort(signal.reason), { once: true });
+  }
+
   const response = await fetchImpl(url, {
     method: 'POST',
     headers: withAuthHeaders(headers, config.apiKey),
     body: JSON.stringify(body),
-    signal
+    signal: localController ? localController.signal : signal
   });
 
   if (!response.ok) {
@@ -411,6 +488,8 @@ export async function streamContinuation(config, input, params, onDelta, signal,
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let answerChunks = 0;
+  let stoppedByAnswerCap = false;
 
   try {
     while (true) {
@@ -436,10 +515,18 @@ export async function streamContinuation(config, input, params, onDelta, signal,
         }
         // Handle regular content
         if (deltaContent) {
+          answerChunks += excludeThinking ? 1 : 0;
           onDelta(deltaContent, logprobEntry, false);
+          if (excludeThinking && answerChunks >= maxTokens) {
+            stoppedByAnswerCap = true;
+            localController.abort();
+            return;
+          }
         }
       }
     }
+  } catch (err) {
+    if (!stoppedByAnswerCap || (err && err.name !== 'AbortError')) throw err;
   } finally {
     reader.releaseLock();
   }

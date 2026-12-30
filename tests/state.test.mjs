@@ -21,7 +21,7 @@ describe('State Module', () => {
   test('createDefaultState returns correct initial structure', () => {
     const state = createDefaultState();
     assert.strictEqual(state.input.mode, 'chat-prefill');
-    assert.deepStrictEqual(state.sampling, { temperature: 1.0, topP: 1.0, minPA: 0.05, minPB: 0.005 });
+    assert.deepStrictEqual(state.sampling, { temperature: 1.0, topP: 1.0, minPA: 0.05, minPB: 0.005, thinking: 'default' });
     assert.strictEqual(state.filter.view, 'all');
   });
 
@@ -192,6 +192,18 @@ describe('State Module', () => {
       state = deleteBranch(state, 'main');
       assert.strictEqual(state.branches.length, 1);
       assert.strictEqual(state.activeBranchId, 'main');
+    });
+
+    test('forkBranch assigns unique increasing labels after deleting middle branch', () => {
+      let state = createDefaultState();
+      state = forkBranch(state, ' b1');
+      const id1 = state.activeBranchId;
+      state = forkBranch(state, ' b2');
+      assert.deepStrictEqual(state.branches.map(b => b.label), ['Main', 'Branch 1', 'Branch 2']);
+
+      state = deleteBranch(state, id1);
+      state = forkBranch(state, ' b3');
+      assert.deepStrictEqual(state.branches.map(b => b.label), ['Main', 'Branch 2', 'Branch 3']);
     });
   });
 
