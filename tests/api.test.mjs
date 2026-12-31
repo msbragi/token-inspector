@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { applyThinkingExtraBody, buildRequestTarget, buildInspectPayload, parseInspectResponse, parseSseLines, streamContinuation } from '../web/static/js/api.js';
+import { applyThinkingExtraBody, buildRequestTarget, buildInspectPayload, parseInspectResponse, parseSseLines, streamContinuation, buildSoftPrefillPrompt, stripSoftPrefillEcho, resolveThinkTags, translateThinkTags } from '../web/static/js/api.js';
 
 describe('buildRequestTarget', () => {
   it('should return proxy URL and X-Target-URL header when useProxy is true', () => {
@@ -352,5 +352,67 @@ describe('streamContinuation', () => {
       { token: 'one', isReasoning: false },
       { token: 'two', isReasoning: false }
     ]);
+  });
+});
+
+describe('soft prefill helpers', () => {
+  it('buildSoftPrefillPrompt returns original prompt when prefix is empty', () => {
+    assert.strictEqual(buildSoftPrefillPrompt('Write a story.', ''), 'Write a story.');
+  });
+
+  it('buildSoftPrefillPrompt appends continuation instruction with prefix', () => {
+    const out = buildSoftPrefillPrompt('Write a story.', 'Anno 2049.');
+    assert.ok(out.includes('Write a story.'));
+    assert.ok(out.includes('Anno 2049.'));
+  });
+
+  it('stripSoftPrefillEcho strips echoed prefix and handles pending partial echo', () => {
+    assert.deepStrictEqual(stripSoftPrefillEcho('Anno 2049.', 'Anno '), { pending: true, continuation: '' });
+    assert.deepStrictEqual(
+      stripSoftPrefillEcho('Anno 2049.', 'Anno 2049. Il cielo era blu.'),
+      { pending: false, continuation: ' Il cielo era blu.' }
+    );
+    assert.deepStrictEqual(
+      stripSoftPrefillEcho('Anno 2049.', ' Il cielo era blu.'),
+      { pending: false, continuation: ' Il cielo era blu.' }
+    );
+  });
+});
+
+describe('think tag translation', () => {
+  it('resolveThinkTags detects Gemma 4 and falls back to <think>', () => {
+    assert.deepStrictEqual(resolveThinkTags('gemma4-4B:latest'), ['<|channel>thought\n', '<channel|>']);
+    assert.deepStrictEqual(resolveThinkTags('gemma-4-12B-it-QAT-Q4_0.gguf'), ['<|channel>thought\n', '<channel|>']);
+    assert.deepStrictEqual(resolveThinkTags('qwen3-32b'), ['<think>', '</think>']);
+    assert.deepStrictEqual(resolveThinkTags('custom', ['[THK]', '[/THK]']), ['[THK]', '[/THK]']);
+  });
+
+  it('translateThinkTags maps <think>...</think> for Gemma 4 without duplicating newlines', () => {
+    assert.strictEqual(
+      translateThinkTags('<think>Dark and rainy.</think>The old lighthouse', 'gemma4-4B:latest'),
+      '<|channel>thought\nDark and rainy.<channel|>The old lighthouse'
+    );
+    assert.strictEqual(
+      translateThinkTags('<think>\nDark and rainy.\n</think>The old lighthouse', 'gemma4-4B:latest'),
+      '<|channel>thought\nDark and rainy.\n<channel|>The old lighthouse'
+    );
+    assert.strictEqual(
+      translateThinkTags('<think>Draft thought', 'qwen3-32b'),
+      '<think>Draft thought'
+    );
+  });
+
+  it('buildInspectPayload translates think tags in chat-prefill for Gemma 4', () => {
+    const res = buildInspectPayload({
+      mode: 'chat-prefill',
+      model: 'gemma4-4B:latest',
+      userPrompt: 'Write a story.',
+      assistantReply: '<think>Dark mood.</think>The old lighthouse',
+      topLogprobs: 20
+    });
+    assert.strictEqual(
+      res.body.messages[1].content,
+      '<|channel>thought\nDark mood.<channel|>The old lighthouse'
+    );
   });
 });

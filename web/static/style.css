@@ -317,63 +317,15 @@ body {
 }
 
 .logprobs-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 4px 3px 9px;
+  display: block;
+  margin: 0px 15px 10px;
+  padding: 2px 9px;
   border: 1px solid var(--empirical-border);
   border-radius: 999px;
   background: var(--empirical-bg);
   color: var(--empirical-text);
   font-size: 11.5px;
-  font-weight: 500;
-}
-
-.logprobs-bubble {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--empirical-border);
-  color: var(--empirical-text);
-  font-size: 10.5px;
   font-weight: 600;
-  cursor: help;
-}
-
-.logprobs-bubble:focus-visible {
-  outline: 2px solid var(--a-color);
-  outline-offset: 2px;
-}
-
-.logprobs-bubble::after {
-  content: attr(data-tip);
-  position: absolute;
-  right: 0;
-  top: calc(100% + 7px);
-  width: max-content;
-  max-width: 300px;
-  padding: 7px 10px;
-  border-radius: 7px;
-  background: #0f172a;
-  color: #f8fafc;
-  font-size: 11.5px;
-  font-weight: 400;
-  line-height: 1.4;
-  white-space: normal;
-  text-align: left;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.24);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.14s ease;
-  z-index: 400;
-}
-
-.logprobs-bubble:hover::after,
-.logprobs-bubble:focus::after {
-  opacity: 1;
 }
 
 .connection-wrap {
@@ -990,49 +942,6 @@ button:disabled {
   background: #eff6ff;
   border-color: #bfdbfe;
   color: #1e40af;
-}
-
-.empirical-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 14px;
-  padding: 10px 12px;
-  background: var(--empirical-bg);
-  border: 1px solid var(--empirical-border);
-  border-radius: var(--radius-sm);
-  color: var(--empirical-text);
-  font-size: 12.5px;
-}
-
-.empirical-bar-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.empirical-progress {
-  color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.empirical-tag {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 6px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--empirical-bg);
-  border: 1px solid var(--empirical-border);
-  color: var(--empirical-text);
-  font-size: 10.5px;
-  font-weight: 600;
-  vertical-align: middle;
 }
 
 /* Comparison Cards */
@@ -2267,8 +2176,11 @@ tr:hover .table-fork-btn {
 
 body.tour-open .workspace,
 body.tour-open .compare-workspace {
-  padding-right: 360px;
-  transition: padding-right 0.25s ease;
+  max-width: none;
+  margin-left: 0;
+  margin-right: 344px;
+  padding-right: 24px;
+  transition: margin-right 0.25s ease;
 }
 
 .tour-sidebar {
@@ -2588,6 +2500,7 @@ body.tour-open .compare-workspace {
 @media (max-width: 1120px) {
   body.tour-open .workspace,
   body.tour-open .compare-workspace {
+    margin-right: 0;
     padding-right: 16px;
   }
 

@@ -77,6 +77,47 @@ export function applyThinkingExtraBody(extraBody, thinking) {
 }
 
 /**
+ * Builds an in-memory soft-prefill user prompt for engines with assistant_prefill disabled.
+ * @param {string} userPrompt - Original user prompt
+ * @param {string} prefix - Existing assistant reply prefix to continue from
+ * @returns {string} Combined prompt string
+ */
+export function buildSoftPrefillPrompt(userPrompt, prefix) {
+  const base = userPrompt || '';
+  if (!prefix) return base;
+  return `${base}\n\nContinue directly from the exact end of the following text without repeating it:\n${prefix}`;
+}
+
+/**
+ * Deduplicates an echoed prefix from streamed soft-prefill output.
+ * @param {string} prefix - Existing prefix already shown to the user
+ * @param {string} generated - Raw generated text accumulated so far
+ * @returns {{pending: boolean, continuation: string}} Deduplicated continuation state
+ */
+export function stripSoftPrefillEcho(prefix, generated) {
+  const gen = generated || '';
+  if (!prefix) return { pending: false, continuation: gen };
+  if (!gen) return { pending: true, continuation: '' };
+
+  if (gen.startsWith(prefix)) {
+    return { pending: false, continuation: gen.slice(prefix.length) };
+  }
+  const trimmedPrefix = prefix.trimEnd();
+  if (trimmedPrefix && gen.startsWith(trimmedPrefix)) {
+    let rest = gen.slice(trimmedPrefix.length);
+    const trailingSpaces = prefix.slice(trimmedPrefix.length);
+    if (trailingSpaces && rest.startsWith(trailingSpaces)) {
+      rest = rest.slice(trailingSpaces.length);
+    }
+    return { pending: false, continuation: rest };
+  }
+  if (prefix.startsWith(gen) || (trimmedPrefix && trimmedPrefix.startsWith(gen))) {
+    return { pending: true, continuation: '' };
+  }
+  return { pending: false, continuation: gen };
+}
+
+/**
  * Build inspection payload for next-token prediction.
  * @param {Object} params - Input parameters
  * @param {string} params.mode - Mode: 'chat-prefill', 'chat-direct', or 'raw'
@@ -98,7 +139,47 @@ function filterExtraBody(extraBody, hasAssistantReply) {
   return out;
 }
 
-export function buildInspectPayload({ mode, model, userPrompt, assistantReply, topLogprobs, extraBody, thinking }) {
+/**
+ * Resolve model-specific thinking open/close tags.
+ * Supports explicit profile override, Gemma 4 (<|channel>thought\n / <channel|>), and default <think> / </think>.
+ * @param {string} [modelName] - Model identifier
+ * @param {Array<string>} [thinkTagsOverride] - Optional [openTag, closeTag] override from profile
+ * @returns {[string, string]} [openTag, closeTag]
+ */
+export function resolveThinkTags(modelName, thinkTagsOverride) {
+  if (Array.isArray(thinkTagsOverride) && thinkTagsOverride.length === 2) {
+    return [String(thinkTagsOverride[0]), String(thinkTagsOverride[1])];
+  }
+  if (typeof modelName === 'string' && /gemma[-_ ]?4/i.test(modelName)) {
+    return ['<|channel>thought\n', '<channel|>'];
+  }
+  return ['<think>', '</think>'];
+}
+
+/**
+ * Translate standardized <think> / </think> tags into model-specific thinking tags.
+ * @param {string} text - Assistant reply prefix containing optional <think> / </think> tags
+ * @param {string} [modelName] - Model identifier
+ * @param {Array<string>} [thinkTagsOverride] - Optional [openTag, closeTag] override
+ * @returns {string} Translated text
+ */
+export function translateThinkTags(text, modelName, thinkTagsOverride) {
+  if (!text || (!text.includes('<think>') && !text.includes('</think>'))) {
+    return text || '';
+  }
+  const [openTag, closeTag] = resolveThinkTags(modelName, thinkTagsOverride);
+  if (openTag === '<think>' && closeTag === '</think>') {
+    return text;
+  }
+  let out = text;
+  if (openTag.endsWith('\n')) {
+    out = out.replace(/<think>\n/g, openTag);
+  }
+  out = out.replace(/<think>/g, openTag).replace(/<\/think>/g, closeTag);
+  return out;
+}
+
+export function buildInspectPayload({ mode, model, userPrompt, assistantReply, topLogprobs, extraBody, thinking, thinkTags }) {
   const base = {
     model,
     max_tokens: 1,
@@ -110,7 +191,7 @@ export function buildInspectPayload({ mode, model, userPrompt, assistantReply, t
   if (mode === 'chat-prefill') {
     const messages = [{ role: 'user', content: userPrompt }];
     if (assistantReply) {
-      messages.push({ role: 'assistant', content: assistantReply });
+      messages.push({ role: 'assistant', content: translateThinkTags(assistantReply, model, thinkTags) });
     }
     const thinkingBody = applyThinkingExtraBody(extraBody, thinking);
     return {
@@ -120,7 +201,7 @@ export function buildInspectPayload({ mode, model, userPrompt, assistantReply, t
   } else if (mode === 'chat-direct') {
     const messages = [
       { role: 'user', content: userPrompt },
-      { role: 'assistant', content: '<think>\n</think>\n' + (assistantReply || '') }
+      { role: 'assistant', content: translateThinkTags('<think>\n</think>\n' + (assistantReply || ''), model, thinkTags) }
     ];
     const thinkingBody = applyThinkingExtraBody(extraBody, thinking);
     return {
@@ -445,9 +526,9 @@ export async function streamContinuation(config, input, params, onDelta, signal,
   } else {
     const messages = [{ role: 'user', content: input.userPrompt || '' }];
     if (mode === 'chat-direct') {
-      messages.push({ role: 'assistant', content: '<think>\n</think>\n' + (input.assistantReply || '') });
+      messages.push({ role: 'assistant', content: translateThinkTags('<think>\n</think>\n' + (input.assistantReply || ''), input.model, input.thinkTags) });
     } else if (input.assistantReply) {
-      messages.push({ role: 'assistant', content: input.assistantReply });
+      messages.push({ role: 'assistant', content: translateThinkTags(input.assistantReply, input.model, input.thinkTags) });
     }
     body = {
       model: input.model,

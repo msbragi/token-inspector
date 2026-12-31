@@ -30,7 +30,7 @@
           <button type="button" class="mode-btn active" data-mode="predict">Predict</button>
           <button type="button" class="mode-btn" data-mode="compare">Compare</button>
         </div>
-        <span class="version-pill">v0.4</span>
+        <span class="version-pill">v0.4.1</span>
       </div>
 
       <div class="topbar-right">
@@ -62,11 +62,6 @@
               <span class="theme-check">✓</span>
             </button>
           </div>
-        </div>
-
-        <div id="logprobs-unavailable-pill" class="logprobs-pill hidden" role="status">
-          <span>Logprobs not available</span>
-          <span id="logprobs-mode-bubble" class="logprobs-bubble" tabindex="0" data-tip="This inference engine does not expose logprobs. Generate A/B works without logprobs, and you can estimate next-token probabilities empirically using stochastic T=1.0 draws.">Empirical fallback</span>
         </div>
 
         <div class="connection-wrap">
@@ -261,24 +256,6 @@
       </div>
 
       <div id="error-banner" class="error-banner hidden" role="alert"></div>
-
-      <div id="empirical-bar" class="empirical-bar hidden">
-        <span id="empirical-bar-text">Logprobs not available on this model — estimating next-token distribution empirically (T=1.0):</span>
-        <div class="empirical-bar-controls">
-          <label class="checkbox-field">
-            <input id="empirical-auto" type="checkbox" />
-            <span>Auto</span>
-          </label>
-          <select id="empirical-draws" class="select-sm" aria-label="Empirical sample count">
-            <option value="16">16</option>
-            <option value="32" selected>32</option>
-            <option value="64">64</option>
-          </select>
-          <button id="empirical-run" type="button" class="btn-primary btn-sm">Estimate</button>
-          <button id="empirical-stop" type="button" class="btn-danger-sm hidden">Stop</button>
-          <span id="empirical-progress" class="empirical-progress hidden"></span>
-        </div>
-      </div>
 
       <!-- Comparison Summary Cards A vs B -->
       <div class="compare-grid">

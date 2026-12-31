@@ -129,13 +129,18 @@ export function filterTokens(tokens, { query, view }) {
   });
 }
 
-// Persistence (localStorage safe wrapper)
+// Persistence (sessionStorage safe wrapper — resets cleanly when browser/tab closes;
+// server connection & defaults always come from config.json)
 
-const STORAGE_KEY = 'token-inspector-state';
+const STORAGE_KEY = 'token-inspector-session';
 let persistenceEnabled = true;
 
+function getSessionStore() {
+  return typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+}
+
 /**
- * Enables or disables writing state to localStorage (used by guided tours
+ * Enables or disables writing state to sessionStorage (used by guided tours
  * so a page refresh always restores the user's original session).
  */
 export function setPersistenceEnabled(enabled) {
@@ -143,18 +148,19 @@ export function setPersistenceEnabled(enabled) {
 }
 
 /**
- * Returns whether state persistence to localStorage is currently enabled.
+ * Returns whether state persistence to sessionStorage is currently enabled.
  */
 export function isPersistenceEnabled() {
   return persistenceEnabled;
 }
 
 /**
- * Loads state from localStorage or returns a fresh default state.
+ * Loads session state from sessionStorage or returns null if no session exists.
  */
-export function loadState() {
+export function loadSessionState() {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
+    const store = getSessionStore();
+    const saved = store ? store.getItem(STORAGE_KEY) : null;
     if (saved) {
       const parsed = JSON.parse(saved);
       if (!Array.isArray(parsed.branches)) parsed.branches = [];
@@ -162,31 +168,44 @@ export function loadState() {
       return parsed;
     }
   } catch (e) {
-    console.warn('Failed to load state from localStorage:', e);
+    console.warn('Failed to load state from sessionStorage:', e);
   }
+  return null;
+}
+
+/**
+ * Loads state from sessionStorage or returns a fresh default state.
+ */
+export function loadState() {
+  const saved = loadSessionState();
+  if (saved) return saved;
   return createDefaultState();
 }
 
 /**
- * Saves the current state to localStorage.
+ * Saves the current working state (excluding server connection) to sessionStorage.
  */
 export function saveState(state) {
   if (!persistenceEnabled) return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const store = getSessionStore();
+    if (!store) return;
+    const { connection: _ignoredConnection, ...sessionData } = state || {};
+    store.setItem(STORAGE_KEY, JSON.stringify(sessionData));
   } catch (e) {
-    console.warn('Failed to save state to localStorage:', e);
+    console.warn('Failed to save state to sessionStorage:', e);
   }
 }
 
 /**
- * Clears saved state.
+ * Clears saved session state.
  */
 export function clearState() {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    const store = getSessionStore();
+    if (store) store.removeItem(STORAGE_KEY);
   } catch (e) {
-    console.warn('Failed to clear state from localStorage:', e);
+    console.warn('Failed to clear state from sessionStorage:', e);
   }
 }
 

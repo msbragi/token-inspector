@@ -1,4 +1,4 @@
-# Guida per Neofiti a Token Inspector (v0.4)
+# Guida per Neofiti a Token Inspector (v0.4.1)
 
 🇬🇧 [English](guide.md) | 🇮🇹 **Italiano**
 
@@ -93,7 +93,8 @@ I modelli moderni con ragionamento (es. Gemma 4, Qwen3/4, NemoChonk, DeepSeek-R1
 - **Controllo `Thinking` in `Sampling`:** scegli tra **`Default`** (comportamento nativo del server), **`On`** e **`Off`** (invia `chat_template_kwargs: { enable_thinking: false }`). Ad esempio, su Gemma 4 con prefisso vuoto, `Default` apre con il token nativo `<|channel>`, mentre **`Off`** mostra subito i token della risposta vera.
 - **`Think` collassabile ed `Exclude thinking`:** nelle card di **`Generate A` / `Generate B`**, il ragionamento viene tenuto separato in un blocco chiuso **`▸ Think (N chars)`** sopra la risposta. Lasciando attiva la spunta **`Exclude thinking`**, `Max new tokens` conta solo i token della risposta finale anche se il ragionamento è lungo.
 - **Campionare nel branch attivo:** clicca qualsiasi riga della tabella, premi **`+ 1 random`** nella card **A** o **B** per estrarre 1 token casuale, oppure **`▶ Fill branch`** per avanzare dal vivo token per token (vedendo tabella e grafico aggiornarsi a ogni passo, con fallback automatico in streaming sui motori senza `logprobs` o `prefill`).
-- **Motori senza `logprobs`:** se un engine rifiuta `logprobs`, Token Inspector mostra **`Logprobs not available`** in alto, lascia funzionare **`Generate A/B`** normalmente e mette a disposizione la barra **`Estimate`** (`16 / 32 / 64` estrazioni stocastiche alla `Temperature` impostata) per stimare empiricamente la distribuzione (con spunta **`Auto`** opzionale, disattivata di default).
+- **Guidare il ragionamento con `<think>...</think>`:** sui profili con `assistant_prefill: true` puoi lasciare vuoto *Assistant reply so far* per il thinking nativo, oppure scrivere una bozza tra `<think>...</think>` (o lasciare `<think>` aperto) per guidare il ragionamento — i tag vengono tradotti automaticamente nel formato nativo del modello (es. `<|channel>thought\n` / `<channel|>` su Gemma 4).
+- **Motori senza `logprobs` o senza prefill nativo:** se un engine rifiuta `logprobs`, Token Inspector mostra **`Logprobs Unavailable`** dentro la tabella dei token, disabilita `+ 1 random` e `Chart`, e lascia funzionare regolarmente **`Generate A/B`** e **`▶ Fill branch`**. Con `assistant_prefill: false`, le continuazioni usano automaticamente un *soft prefill* in memoria senza modificare il prompt visibile.
 
 ---
 

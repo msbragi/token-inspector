@@ -97,13 +97,13 @@ describe('State Module', () => {
     });
   });
 
-  describe('Persistence (Mocked localStorage)', () => {
+  describe('Persistence (Mocked sessionStorage)', () => {
     let storage = {};
-    const originalLocalStorage = globalThis.localStorage;
+    const originalSessionStorage = globalThis.sessionStorage;
 
     test.beforeEach(() => {
       storage = {};
-      globalThis.localStorage = {
+      globalThis.sessionStorage = {
         getItem: (k) => storage[k] || null,
         setItem: (k, v) => { storage[k] = v; },
         removeItem: (k) => { delete storage[k]; }
@@ -111,17 +111,19 @@ describe('State Module', () => {
     });
 
     test.afterEach(() => {
-      globalThis.localStorage = originalLocalStorage;
+      globalThis.sessionStorage = originalSessionStorage;
     });
 
-    test('saveState and loadState roundtrip', () => {
+    test('saveState and loadState roundtrip excludes connection so config.json stays source of truth', () => {
       const state = createDefaultState();
       state.input.userPrompt = 'New prompt';
+      state.connection.baseUrl = 'http://custom:9999/v1';
       
       saveState(state);
       const loaded = loadState();
       
       assert.strictEqual(loaded.input.userPrompt, 'New prompt');
+      assert.strictEqual(loaded.connection, undefined);
     });
 
     test('clearState removes data', () => {
@@ -134,7 +136,7 @@ describe('State Module', () => {
 
     test('loadState migrates legacy state without branches', () => {
       const legacyState = { input: { userPrompt: 'legacy' } };
-      storage['token-inspector-state'] = JSON.stringify(legacyState);
+      storage['token-inspector-session'] = JSON.stringify(legacyState);
       const loaded = loadState();
       assert.ok(Array.isArray(loaded.branches));
       assert.strictEqual(loaded.activeBranchId, null);
@@ -207,10 +209,10 @@ describe('State Module', () => {
     });
   });
 
-  test('setPersistenceEnabled pauses localStorage writes during guided tour', () => {
+  test('setPersistenceEnabled pauses sessionStorage writes during guided tour', () => {
     const store = new Map();
-    const prevStorage = globalThis.localStorage;
-    globalThis.localStorage = {
+    const prevStorage = globalThis.sessionStorage;
+    globalThis.sessionStorage = {
       getItem: (k) => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: (k) => store.delete(k)
@@ -233,7 +235,7 @@ describe('State Module', () => {
       assert.strictEqual(loaded.input.userPrompt, 'original prompt');
     } finally {
       setPersistenceEnabled(true);
-      globalThis.localStorage = prevStorage;
+      globalThis.sessionStorage = prevStorage;
     }
   });
 });

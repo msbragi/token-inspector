@@ -1,7 +1,6 @@
 import { computeSamplingComparison, sampleToken, formatToken, computeSurprisal, formatBytesHex } from './sampling.js';
 import { initTour } from './tour-ui.js';
-import { fetchConfig, fetchModels, inspectNextToken, streamContinuation, isLogprobsUnsupportedError } from './api.js';
-import { estimateNextTokenEmpirical } from './empirical.js';
+import { fetchConfig, fetchModels, inspectNextToken, streamContinuation, isLogprobsUnsupportedError, buildSoftPrefillPrompt, stripSoftPrefillEcho } from './api.js';
 import { buildDistributionChartSvg, runMonteCarloRoll } from './chart.js';
 import { computePromptDiff } from './diff.js';
 import { splitReasoningSteps, buildTruncatedThinkPrefill } from './reasoning.js';
@@ -15,18 +14,18 @@ import {
   forkBranch,
   deleteBranch,
   switchBranch,
-  loadState,
+  loadSessionState,
   saveState
 } from './state.js';
 
-// Merge saved state safely with defaults
+// Merge saved session state safely with defaults (connection always comes from config.json)
 function initAppState() {
   const defaults = createDefaultState();
-  const saved = loadState();
+  const saved = loadSessionState();
   const input = { ...defaults.input, ...(saved?.input || {}) };
   if (input.mode === 'chat-direct') input.mode = 'chat-prefill';
   return {
-    connection: { ...defaults.connection, ...(saved?.connection || {}) },
+    connection: { ...defaults.connection },
     input,
     sampling: { ...defaults.sampling, ...(saved?.sampling || {}) },
     continuations: { ...defaults.continuations, ...(saved?.continuations || {}), running: false, items: [] },
@@ -42,7 +41,8 @@ let activeProfileId = '';
 let activeProfile = {
   assistant_prefill: false,
   raw_completions: false,
-  extra_body: null
+  extra_body: null,
+  think_tags: null
 };
 let sequenceSteps = [];
 let revealedCount = 0;
@@ -57,15 +57,12 @@ let lastLoadedModelsUrl = '';
 let isCheckingModels = false;
 let hasValidModel = false;
 let inspectDebounceTimer = null;
-let runLoopActive = false;
 let contAbortController = null;
 let fillAbortController = null;
 let activeFillVariant = null;
 let seqViewMode = 'plain';
 let contViewMode = 'plain';
 let logprobsUnsupported = false;
-let empiricalMeta = null;
-let empiricalAbortController = null;
 
 const el = {
   // Header & settings
@@ -83,15 +80,6 @@ const el = {
   useProxy: document.getElementById('use-proxy'),
   settingsStatus: document.getElementById('settings-status'),
   settingsApply: document.getElementById('settings-apply'),
-  logprobsUnavailablePill: document.getElementById('logprobs-unavailable-pill'),
-  logprobsModeBubble: document.getElementById('logprobs-mode-bubble'),
-  empiricalBar: document.getElementById('empirical-bar'),
-  empiricalAuto: document.getElementById('empirical-auto'),
-  empiricalDraws: document.getElementById('empirical-draws'),
-  empiricalRun: document.getElementById('empirical-run'),
-  empiricalStop: document.getElementById('empirical-stop'),
-  empiricalProgress: document.getElementById('empirical-progress'),
-  empiricalBarText: document.getElementById('empirical-bar-text'),
 
   // Input card
   inputMode: document.getElementById('input-mode'),
@@ -182,7 +170,7 @@ const el = {
 };
 
 const MODE_HINTS = {
-  'chat-prefill': 'Chat mode continues from your reply prefix via /chat/completions.',
+  'chat-prefill': 'Chat mode continues from your reply prefix via /chat/completions. Leave empty for native thinking, or use <think>...</think> to steer reasoning (auto-mapped to model tags).',
   'raw': '⚠ Raw mode: sends User prompt + Assistant reply verbatim to /completions with no chat template. Best for base models or raw tokenizer tests.'
 };
 
@@ -204,26 +192,18 @@ function setLiveStatus(kind, text) {
   el.liveStatusText.textContent = text;
 }
 
-function setLogprobsUnavailable(unavailable, reason = '') {
+function setLogprobsUnavailable(unavailable) {
   logprobsUnsupported = Boolean(unavailable);
-  el.logprobsUnavailablePill?.classList.toggle('hidden', !logprobsUnsupported);
-  el.empiricalBar?.classList.toggle('hidden', !logprobsUnsupported);
-  if (el.empiricalBarText) {
-    el.empiricalBarText.textContent = `Logprobs not available on this model — estimate next-token distribution empirically (T=${state.sampling.temperature}):`;
-  }
-  if (el.logprobsModeBubble) {
-    el.logprobsModeBubble.textContent = empiricalMeta
-      ? (empiricalMeta.temperature !== state.sampling.temperature
-        ? `Empirical (${empiricalMeta.sampleCount}×, T=${empiricalMeta.temperature} → ${state.sampling.temperature})`
-        : `Empirical (${empiricalMeta.sampleCount}×, T=${empiricalMeta.temperature})`)
-      : 'Empirical fallback';
+  if (el.sampleA) el.sampleA.disabled = logprobsUnsupported;
+  if (el.sampleB) el.sampleB.disabled = logprobsUnsupported;
+  if (el.chartToggle) el.chartToggle.disabled = logprobsUnsupported;
+  if (logprobsUnsupported && el.distChartPanel && !el.distChartPanel.classList.contains('hidden')) {
+    el.distChartPanel.classList.add('hidden');
+    if (el.chartToggle) el.chartToggle.textContent = 'Chart';
   }
 }
 
 function resetLogprobsCapabilities() {
-  empiricalAbortController?.abort();
-  empiricalAbortController = null;
-  empiricalMeta = null;
   setLogprobsUnavailable(false);
 }
 
@@ -268,7 +248,7 @@ function updateModeHintAndOptions() {
   const baseHint = MODE_HINTS[state.input.mode] || '';
   el.modeHint.textContent = (activeProfile.assistant_prefill || isRaw)
     ? baseHint
-    : 'Prefill is disabled in this profile: Generate A/B starts from User prompt.';
+    : 'Prefill is disabled in this profile: using in-memory soft prefill for Generate A/B and ▶ Fill branch.';
 }
 
 function resetSequenceBuffer() {
@@ -565,7 +545,8 @@ function applyProfile(profileId, resetModel = true) {
   activeProfile = {
     assistant_prefill: Boolean(p.assistant_prefill),
     raw_completions: Boolean(p.raw_completions),
-    extra_body: p.extra_body || null
+    extra_body: p.extra_body || null,
+    think_tags: Array.isArray(p.think_tags) ? p.think_tags : null
   };
   state.connection.baseUrl = p.base_url || state.connection.baseUrl;
   if (p.use_proxy !== undefined) state.connection.useProxy = Boolean(p.use_proxy);
@@ -596,41 +577,34 @@ async function initServerConfig() {
     el.profileSelect.appendChild(opt);
   });
 
-  const savedRaw = loadState();
-  const savedUrl = (savedRaw?.connection?.baseUrl || '').replace(/\/+$/, '');
-  const matchedByUrl = savedUrl
-    ? Object.keys(serverConfig.profiles).find(
-        (id) => (serverConfig.profiles[id].base_url || '').replace(/\/+$/, '') === savedUrl
-      )
-    : null;
-  const initialId = matchedByUrl
-    || (serverConfig.profiles[activeProfileId]
-      ? activeProfileId
-      : (serverConfig.active_profile || Object.keys(serverConfig.profiles)[0]));
+  const hasSessionState = Boolean(loadSessionState());
+  const initialId = serverConfig.profiles[activeProfileId]
+    ? activeProfileId
+    : (serverConfig.active_profile || Object.keys(serverConfig.profiles)[0]);
 
   if (initialId) {
-    // Apply profile capabilities; only overwrite connection URL if no saved URL existed
-    const hasSavedUrl = Boolean(savedRaw?.connection?.baseUrl);
+    // config.json is always the single source of truth for connection & profile capabilities
     activeProfileId = initialId;
     const p = serverConfig.profiles[initialId];
     activeProfile = {
       assistant_prefill: Boolean(p.assistant_prefill),
       raw_completions: Boolean(p.raw_completions),
-      extra_body: p.extra_body || null
+      extra_body: p.extra_body || null,
+      think_tags: Array.isArray(p.think_tags) ? p.think_tags : null
     };
-    if (!hasSavedUrl) {
-      state.connection.baseUrl = p.base_url || state.connection.baseUrl;
-      if (p.default_model) state.connection.model = p.default_model;
-      if (p.use_proxy !== undefined) state.connection.useProxy = Boolean(p.use_proxy);
-      if (serverConfig.defaults) {
-        const d = serverConfig.defaults;
-        if (d.top_logprobs) state.connection.topLogprobs = d.top_logprobs;
-        if (d.temperature !== undefined) state.sampling.temperature = d.temperature;
-        if (d.min_p_a !== undefined) state.sampling.minPA = d.min_p_a;
-        if (d.min_p_b !== undefined) state.sampling.minPB = d.min_p_b;
-        if (d.continuations) state.continuations.count = d.continuations;
-        if (d.max_new_tokens) state.continuations.maxNewTokens = d.max_new_tokens;
-      }
+    state.connection.baseUrl = p.base_url || state.connection.baseUrl;
+    state.connection.model = p.default_model || '';
+    if (p.use_proxy !== undefined) state.connection.useProxy = Boolean(p.use_proxy);
+    if (serverConfig.defaults?.top_logprobs) {
+      state.connection.topLogprobs = serverConfig.defaults.top_logprobs;
+    }
+    if (!hasSessionState && serverConfig.defaults) {
+      const d = serverConfig.defaults;
+      if (d.temperature !== undefined) state.sampling.temperature = d.temperature;
+      if (d.min_p_a !== undefined) state.sampling.minPA = d.min_p_a;
+      if (d.min_p_b !== undefined) state.sampling.minPB = d.min_p_b;
+      if (d.continuations) state.continuations.count = d.continuations;
+      if (d.max_new_tokens) state.continuations.maxNewTokens = d.max_new_tokens;
     }
     el.profileSelect.value = initialId;
   }
@@ -716,13 +690,7 @@ function renderRatioPill(pillEl, result, fetchedCount, capturedMass, tempTailUnc
 }
 
 function renderComparison() {
-  if (logprobsUnsupported) {
-    setLogprobsUnavailable(true);
-  }
-  const comparisonSampling = empiricalMeta
-    ? { ...state.sampling, temperature: 1.0 }
-    : state.sampling;
-  lastComparison = computeSamplingComparison(lastTopLogprobs, comparisonSampling);
+  lastComparison = computeSamplingComparison(lastTopLogprobs, state.sampling);
   const { tokens, capturedMass, topPOutOfRange, tempTailUncertain, resultsA, resultsB } = lastComparison;
 
   // Card A
@@ -739,11 +707,7 @@ function renderComparison() {
   el.cardBMeta.textContent = `${fmtPct(resultsB.removedMass)} probability removed · ${fmtPct(resultsB.cutoffProb)} cutoff`;
   renderRatioPill(el.cardBTrunc, resultsB, tokens.length, capturedMass, tempTailUncertain, 'ratio-total-b');
 
-  el.massSummary.textContent = '';
-  const massPrefix = empiricalMeta && tokens.length > 0
-    ? `Empirical estimate (${empiricalMeta.sampleCount} draws, T=${empiricalMeta.temperature}) · ${tokens.length} unique tokens`
-    : `Top ${tokens.length} tokens · ${fmtPct(capturedMass)} mass captured (T=1 base)`;
-  el.massSummary.appendChild(document.createTextNode(massPrefix));
+  el.massSummary.textContent = `Top ${tokens.length} tokens · ${fmtPct(capturedMass)} mass captured (T=1 base)`;
 
   // Add entropy and perplexity to mass summary and comparison cards when tokens are present
   if (tokens.length > 0) {
@@ -759,13 +723,6 @@ function renderComparison() {
     infoTip.setAttribute('aria-label', tipText);
     infoTip.dataset.tip = tipText;
     el.massSummary.appendChild(infoTip);
-
-    if (empiricalMeta) {
-      const empiricalTag = document.createElement('span');
-      empiricalTag.className = 'empirical-tag';
-      empiricalTag.textContent = '≈ empirical';
-      el.massSummary.appendChild(empiricalTag);
-    }
 
     if (topPOutOfRange || tempTailUncertain) {
       const approxTip = 'OpenAI-compatible APIs return a truncated top-K list. With T > 1 or top-p above captured T=1 mass, After A / After B are re-normalized over the observed slice only. Raise Top logprobs in Inference Server for fuller coverage.';
@@ -785,7 +742,7 @@ function renderComparison() {
   }
 
   const maxLoad = activeProfile.raw_completions ? 100 : 20;
-  const canLoadMore = !logprobsUnsupported && !empiricalMeta && tokens.length > 0 && state.connection.topLogprobs < maxLoad;
+  const canLoadMore = !logprobsUnsupported && tokens.length > 0 && state.connection.topLogprobs < maxLoad;
   el.loadMoreWrap.classList.toggle('hidden', !canLoadMore);
   if (canLoadMore) {
     const nextCount = Math.min(maxLoad, state.connection.topLogprobs + 20);
@@ -819,9 +776,19 @@ function renderTable(allTokens, cutoffIndexA, cutoffIndexB) {
     const td = document.createElement('td');
     td.colSpan = 7;
     td.className = 'empty-cell';
-    td.textContent = state.connection.model
-      ? 'No tokens available yet.'
-      : 'Configure your inference server in the top-right pill to inspect tokens.';
+    if (logprobsUnsupported) {
+      const pill = document.createElement('span');
+      pill.className = 'logprobs-pill';
+      pill.textContent = 'Logprobs Unavailable';
+      td.append(
+        pill,
+        document.createTextNode(' This inference engine does not expose logprobs. Next-token probabilities are unavailable, while Generate A/B and ▶ Fill branch still work.')
+      );
+    } else {
+      td.textContent = state.connection.model
+        ? 'No tokens available yet.'
+        : 'Configure your inference server in the top-right pill to inspect tokens.';
+    }
     tr.appendChild(td);
     el.tokenTbody.appendChild(tr);
     return;
@@ -939,9 +906,6 @@ async function runInspect() {
   }
 
   if (logprobsUnsupported) {
-    if (el.empiricalAuto?.checked !== false) {
-      return runEmpiricalEstimate();
-    }
     setLiveStatus('idle', 'No logprobs');
     return false;
   }
@@ -964,14 +928,14 @@ async function runInspect() {
         assistantReply: state.input.assistantReply,
         topLogprobs: state.connection.topLogprobs,
         thinking: state.sampling.thinking || 'default',
-        extraBody: activeProfile.extra_body
+        extraBody: activeProfile.extra_body,
+        thinkTags: activeProfile.think_tags
       },
       inspectAbortController.signal
     );
 
     lastTopLogprobs = res.topLogprobs || [];
     if (logprobsUnsupported) setLogprobsUnavailable(false);
-    empiricalMeta = null;
     renderComparison();
 
     const promptToks = res.usage?.prompt_tokens;
@@ -988,14 +952,10 @@ async function runInspect() {
   } catch (err) {
     if (err.name === 'AbortError') return false;
     if (isLogprobsUnsupportedError(err)) {
-      setLogprobsUnavailable(true, err.message);
+      setLogprobsUnavailable(true);
       lastTopLogprobs = [];
-      empiricalMeta = null;
       renderComparison();
       showError('');
-      if (el.empiricalAuto?.checked !== false) {
-        return runEmpiricalEstimate();
-      }
       setLiveStatus('idle', 'No logprobs');
       return false;
     }
@@ -1007,10 +967,9 @@ async function runInspect() {
 
 function scheduleInspect(delayMs = 300) {
   clearTimeout(inspectDebounceTimer);
-  const effectiveDelay = logprobsUnsupported ? Math.max(delayMs, 800) : delayMs;
   inspectDebounceTimer = setTimeout(() => {
     runInspect();
-  }, effectiveDelay);
+  }, delayMs);
 }
 
 function handleAppendToken(token) {
@@ -1021,12 +980,9 @@ function handleAppendToken(token) {
 }
 
 async function handleSampleFromVariant(variant) {
+  if (logprobsUnsupported) return false;
   const key = variant === 'B' ? 'afterB' : 'afterA';
   if (!lastComparison || !lastComparison.tokens.length) {
-    if (logprobsUnsupported) {
-      showError('Run Estimate first to sample a random token empirically.', true);
-      return false;
-    }
     const ok = await runInspect();
     if (!ok || !lastComparison?.tokens.length) return false;
   }
@@ -1085,30 +1041,51 @@ async function handleFillBranch(variant) {
     const maxTokens = state.continuations.maxNewTokens;
     const excludeThinking = state.continuations.excludeThinkingFromMaxTokens !== false
       && (state.sampling.thinking || 'default') !== 'off';
-    const effectivePrefix = activeProfile.assistant_prefill ? state.input.assistantReply : '';
+    const useSoftPrefill = !activeProfile.assistant_prefill && state.input.mode !== 'raw' && Boolean(state.input.assistantReply);
+    const basePrefix = state.input.assistantReply || '';
+    const effectiveUserPrompt = useSoftPrefill
+      ? buildSoftPrefillPrompt(state.input.userPrompt, basePrefix)
+      : state.input.userPrompt;
+    const effectivePrefix = activeProfile.assistant_prefill ? basePrefix : '';
+    const effectiveMaxTokens = useSoftPrefill
+      ? maxTokens + Math.ceil(basePrefix.length / 3)
+      : maxTokens;
 
     setLiveStatus('loading', `Filling branch (${variant})...`);
     let appended = 0;
+    let rawSoftGenerated = '';
     await streamContinuation(
       state.connection,
       {
         mode: state.input.mode,
         model: state.connection.model,
-        userPrompt: state.input.userPrompt,
+        userPrompt: effectiveUserPrompt,
         assistantReply: effectivePrefix,
         thinking: state.sampling.thinking || 'default',
-        extraBody: activeProfile.extra_body
+        extraBody: activeProfile.extra_body,
+        thinkTags: activeProfile.think_tags
       },
       {
         temperature: state.sampling.temperature,
         topP: state.sampling.topP ?? 1.0,
         minP,
-        maxTokens,
+        maxTokens: effectiveMaxTokens,
         topLogprobs: 0,
         excludeThinkingFromMaxTokens: excludeThinking
       },
       (delta, _logprobEntry, isReasoning = false) => {
         if (isReasoning || !delta) return;
+        if (useSoftPrefill) {
+          rawSoftGenerated += delta;
+          const { pending, continuation } = stripSoftPrefillEcho(basePrefix, rawSoftGenerated);
+          if (pending || !continuation) return;
+          appended = continuation.length;
+          const nextReply = basePrefix + continuation;
+          state = syncManualReply(state, nextReply);
+          el.assistantReply.value = nextReply;
+          el.assistantReply.scrollTop = el.assistantReply.scrollHeight;
+          return;
+        }
         appended += 1;
         state = appendToken(state, delta);
         el.assistantReply.value = state.input.assistantReply;
@@ -1144,8 +1121,8 @@ async function handleFillBranch(variant) {
         el.fillB.textContent = '▶ Fill branch';
         el.fillB.disabled = false;
       }
-      if (el.sampleA) el.sampleA.disabled = false;
-      if (el.sampleB) el.sampleB.disabled = false;
+      if (el.sampleA) el.sampleA.disabled = logprobsUnsupported;
+      if (el.sampleB) el.sampleB.disabled = logprobsUnsupported;
     }
   }
 }
@@ -1393,7 +1370,16 @@ async function runContinuations(variant) {
   const maxTokens = state.continuations.maxNewTokens;
   const minP = variant === 'A' ? state.sampling.minPA : state.sampling.minPB;
   const usePrefill = Boolean(activeProfile.assistant_prefill);
-  const effectivePrefix = usePrefill ? state.input.assistantReply : '';
+  const basePrefix = state.input.assistantReply || '';
+  const useSoftPrefill = !usePrefill && state.input.mode !== 'raw' && Boolean(basePrefix);
+  const effectiveUserPrompt = useSoftPrefill
+    ? buildSoftPrefillPrompt(state.input.userPrompt, basePrefix)
+    : state.input.userPrompt;
+  const effectivePrefix = usePrefill ? basePrefix : '';
+  const displayPrefix = (usePrefill || useSoftPrefill) ? basePrefix : '';
+  const effectiveMaxTokens = useSoftPrefill
+    ? maxTokens + Math.ceil(basePrefix.length / 3)
+    : maxTokens;
   const excludeThinking = state.continuations.excludeThinkingFromMaxTokens !== false
     && (state.sampling.thinking || 'default') !== 'off';
 
@@ -1401,7 +1387,9 @@ async function runContinuations(variant) {
   el.contPanel.classList.remove('hidden');
   el.contTitle.textContent = usePrefill
     ? `Continuations · ${variant} (T=${state.sampling.temperature}, min-p=${minP})`
-    : `Continuations · ${variant} (T=${state.sampling.temperature}, min-p=${minP} · from User prompt)`;
+    : useSoftPrefill
+      ? `Continuations · ${variant} (T=${state.sampling.temperature}, min-p=${minP} · soft prefill)`
+      : `Continuations · ${variant} (T=${state.sampling.temperature}, min-p=${minP} · from User prompt)`;
   el.contCutSummary.classList.remove('hidden');
   el.contCutSummary.textContent = '0 below A cutoff';
   el.contList.innerHTML = '';
@@ -1437,10 +1425,10 @@ async function runContinuations(variant) {
     thinkDetails.append(thinkSummary, thinkBody);
 
     const body = document.createElement('div');
-    if (effectivePrefix) {
+    if (displayPrefix) {
       const prefixSpan = document.createElement('span');
       prefixSpan.className = 'cont-prefix';
-      prefixSpan.textContent = effectivePrefix;
+      prefixSpan.textContent = displayPrefix;
       body.appendChild(prefixSpan);
     }
     const genSpan = document.createElement('span');
@@ -1459,7 +1447,8 @@ async function runContinuations(variant) {
       thinkSummary,
       thinkBody,
       thinkChars: 0,
-      answerChars: 0
+      answerChars: 0,
+      softRaw: ''
     });
   }
 
@@ -1482,20 +1471,29 @@ async function runContinuations(variant) {
         {
           mode: state.input.mode,
           model: state.connection.model,
-          userPrompt: state.input.userPrompt,
+          userPrompt: effectiveUserPrompt,
           assistantReply: effectivePrefix,
           thinking: state.sampling.thinking || 'default',
-          extraBody: activeProfile.extra_body
+          extraBody: activeProfile.extra_body,
+          thinkTags: activeProfile.think_tags
         },
         {
           temperature: state.sampling.temperature,
           topP: state.sampling.topP ?? 1.0,
           minP,
-          maxTokens,
+          maxTokens: effectiveMaxTokens,
           topLogprobs,
           excludeThinkingFromMaxTokens: excludeThinking
         },
         (delta, logprobEntry, isReasoning = false) => {
+          if (useSoftPrefill && isReasoning !== true) {
+            card.softRaw += delta;
+            const { pending, continuation } = stripSoftPrefillEcho(basePrefix, card.softRaw);
+            if (pending) return;
+            card.genSpan.textContent = continuation;
+            card.answerChars = continuation.length;
+            return;
+          }
           const res = createContinuationTokenSpan(delta, logprobEntry, samplingSnapshot, card.tokenCount++, isReasoning);
           if (isReasoning === true) {
             card.thinkDetails.classList.remove('hidden');
@@ -1543,6 +1541,7 @@ async function runContinuations(variant) {
         card.thinkSummary.textContent = 'Think';
         card.thinkChars = 0;
         card.answerChars = 0;
+        card.softRaw = '';
         card.cardCutBadge.classList.add('hidden');
         card.cardCutCount = 0;
         card.tokenCount = 0;
@@ -1900,77 +1899,6 @@ function handleRoll(which) {
 
   el.rollSummary.classList.remove('hidden');
 }
-
-async function runEmpiricalEstimate() {
-  empiricalAbortController?.abort();
-  const controller = new AbortController();
-  empiricalAbortController = controller;
-  const draws = parseInt(el.empiricalDraws?.value, 10) || 32;
-
-  el.empiricalRun.disabled = true;
-  el.empiricalStop?.classList.remove('hidden');
-  el.empiricalProgress?.classList.remove('hidden');
-  if (el.empiricalProgress) el.empiricalProgress.textContent = `0 / ${draws}`;
-  setLiveStatus('loading', 'Estimating ...');
-  showError('');
-
-  try {
-    const res = await estimateNextTokenEmpirical(
-      state.connection,
-      {
-        mode: state.input.mode,
-        model: state.connection.model,
-        userPrompt: state.input.userPrompt,
-        assistantReply: state.input.assistantReply,
-        thinking: state.sampling.thinking || 'default',
-        extraBody: activeProfile.extra_body,
-        temperature: state.sampling.temperature
-      },
-      { draws, concurrency: 4 },
-      (progress) => {
-        if (el.empiricalProgress) {
-          el.empiricalProgress.textContent = `${progress.completed} / ${progress.total}`;
-        }
-        setLiveStatus('loading', `Estimating ... ${progress.completed}/${progress.total}`);
-      },
-      controller.signal
-    );
-    if (controller.signal.aborted || empiricalAbortController !== controller) return;
-
-    lastTopLogprobs = res.topLogprobs || [];
-    empiricalMeta = { sampleCount: res.sampleCount, failedCount: res.failedCount, temperature: res.temperature };
-    el.modelInputJson.textContent = JSON.stringify(res.requestPayload, null, 2);
-    setLogprobsUnavailable(true);
-    renderComparison();
-    if (el.logprobsModeBubble) {
-      el.logprobsModeBubble.textContent = res.temperature !== state.sampling.temperature
-        ? `Empirical (${res.sampleCount}×, T=${res.temperature} → ${state.sampling.temperature})`
-        : `Empirical (${res.sampleCount}×, T=${res.temperature})`;
-    }
-    setLiveStatus('live', `Empirical · ${res.sampleCount} draws · ${Math.round(res.elapsedMs)} ms`);
-    return true;
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      setLiveStatus('idle', 'Stopped');
-    } else {
-      setLiveStatus('error', 'Error');
-      showError(err.message);
-    }
-    return false;
-  } finally {
-    if (empiricalAbortController === controller) {
-      el.empiricalRun.disabled = false;
-      el.empiricalStop?.classList.add('hidden');
-      el.empiricalProgress?.classList.add('hidden');
-      empiricalAbortController = null;
-    }
-  }
-}
-
-el.empiricalRun?.addEventListener('click', runEmpiricalEstimate);
-el.empiricalStop?.addEventListener('click', () => {
-  if (empiricalAbortController) empiricalAbortController.abort();
-});
 
 // Compare workspace logic
 let lastDiffResult = null;

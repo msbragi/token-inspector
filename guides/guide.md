@@ -1,4 +1,4 @@
-# Beginner's Guide to Token Inspector (v0.4)
+# Beginner's Guide to Token Inspector (v0.4.1)
 
 🇬🇧 **English** | 🇮🇹 [Italiano](guide.it.md)
 
@@ -93,7 +93,8 @@ Modern reasoning models (e.g. Gemma 4, Qwen3/4, NemoChonk, DeepSeek-R1) generate
 - **Control `Thinking` directly from `Sampling`:** choose **`Default`** (server default), **`On`**, or **`Off`** (sends `chat_template_kwargs: { enable_thinking: false }`). For example, on Gemma 4 with an empty reply prefix, `Default` starts with its native `<|channel>` thinking token, while switching to **`Off`** jumps straight to the answer tokens.
 - **Collapsible `Think` & `Exclude thinking`:** inside **`Generate A` / `Generate B`**, reasoning tokens are kept inside a collapsed **`▸ Think (N chars)`** block separate from the final answer. Keep **`Exclude thinking`** checked so `Max new tokens` counts only answer tokens even when the model thinks at length.
 - **Sampling into the active branch:** click any candidate row in the table, click **`+ 1 random`** inside card **A** or **B** for a single weighted draw, or click **`▶ Fill branch`** to step live token-by-token (watching the table and chart update at every token, with automatic streaming fallback on engines without `logprobs` or `prefill`).
-- **Engines without `logprobs`:** if a server rejects `logprobs`, Token Inspector displays **`Logprobs not available`** in the topbar, keeps **`Generate A/B`** working normally, and provides an **`Estimate`** bar (`16 / 32 / 64` stochastic draws at your chosen `Temperature`) to approximate the next-token distribution empirically (with an optional **`Auto`** checkbox, off by default).
+- **Thought steering with `<think>...</think>`:** on profiles with `assistant_prefill: true`, you can leave *Assistant reply so far* empty for native thinking, or wrap a draft thought in `<think>...</think>` (or leave `<think>` open) to steer the model's reasoning — tags are automatically mapped to model-native tokens (such as Gemma 4 `<|channel>thought\n` / `<channel|>`).
+- **Engines without `logprobs` or native prefill:** if a server rejects `logprobs`, Token Inspector displays a **`Logprobs Unavailable`** banner inside the token table, cleanly disables `+ 1 random` and `Chart`, and keeps **`Generate A/B`** and **`▶ Fill branch`** working normally. When `assistant_prefill: false` is set on a profile, continuations automatically use in-memory soft prefill without touching your prompt.
 
 ---
 
