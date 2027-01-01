@@ -98,9 +98,9 @@ jobs:
             "-DCMAKE_HIP_COMPILER=!ROCM_F!/lib/llvm/bin/clang++.exe" ^
             "-DCMAKE_HIP_COMPILER_ROCM_ROOT=!ROCM_F!" ^
             "-DCMAKE_PREFIX_PATH=!ROCM_F!" ^
-            "-DCMAKE_HIP_FLAGS=--rocm-path=!ROCM_F! --rocm-device-lib-path=!BITCODE!"
+            "-DCMAKE_HIP_FLAGS=--rocm-path=!ROCM_F! --rocm-device-lib-path=!BITCODE!" || exit /b 1
 
-          cmake --build build-ncx --target ncx
+          cmake --build build-ncx --target ncx || exit /b 1
 
       - name: Stage overlay package
         shell: pwsh
@@ -108,9 +108,12 @@ jobs:
           $out = "dist/strata-ncx-logprobs-${{ inputs.strata_tag }}-${{ inputs.hip_arch }}"
           New-Item -ItemType Directory -Force -Path "$out/serve" | Out-Null
 
-          $exe = Get-ChildItem -Path "build-ncx" -Filter "ncx.exe" -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path "build-ncx" -Filter "strata-nemochonk.exe" -Recurse | Select-Object -First 1
           if (-not $exe) {
-            throw "ncx.exe not found under build-ncx"
+            $exe = Get-ChildItem -Path "build-ncx" -Filter "ncx.exe" -Recurse | Select-Object -First 1
+          }
+          if (-not $exe) {
+            throw "strata-nemochonk.exe (or ncx.exe) not found under build-ncx"
           }
           Copy-Item $exe.FullName "$out/strata-nemochonk.exe"
           Copy-Item "strata-src/terminal/serve/nemochonk_kind.py" "$out/serve/nemochonk_kind.py"
