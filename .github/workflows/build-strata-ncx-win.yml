@@ -1,0 +1,128 @@
+name: Build Strata NemoChonk (Windows HIP + logprobs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      strata_tag:
+        description: "Niko1221/Strata tag or branch to patch and build"
+        required: true
+        default: "v0.2.48"
+      hip_arch:
+        description: "AMD HIP GPU architecture (Strix Halo = gfx1151)"
+        required: true
+        default: "gfx1151"
+      rocm_version:
+        description: "ROCm TheRock wheel version (from Strata build_windows.bat)"
+        required: true
+        default: "10.2.0a20260930"
+      rocm_index:
+        description: "ROCm TheRock wheel index URL"
+        required: true
+        default: "https://nightly.repo.amd.com/rocm/whl-next/"
+
+jobs:
+  build-ncx-win-hip:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout overlay repo
+        uses: actions/checkout@v4
+
+      - name: Clone Niko1221/Strata (${{ inputs.strata_tag }})
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "${{ inputs.strata_tag }}" https://github.com/Niko1221/Strata.git strata-src
+
+      - name: Apply ncx-logprobs.patch
+        shell: bash
+        run: |
+          git -C strata-src apply --check "$PWD/strata-patch/patches/ncx-logprobs.patch"
+          git -C strata-src apply --whitespace=nowarn "$PWD/strata-patch/patches/ncx-logprobs.patch"
+          git -C strata-src status --short
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ninja
+        shell: cmd
+        run: |
+          python -m pip install --disable-pip-version-check ninja
+
+      - name: Cache ROCm Windows venv
+        id: rocm-cache
+        uses: actions/cache@v4
+        with:
+          path: .rocm-win
+          key: rocm-win-${{ inputs.rocm_version }}-${{ inputs.hip_arch }}
+
+      - name: Install ROCm TheRock wheels (${{ inputs.hip_arch }})
+        if: steps.rocm-cache.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          python -m venv .rocm-win
+          .rocm-win\Scripts\python.exe -m pip install --disable-pip-version-check --index-url "${{ inputs.rocm_index }}" "rocm[libraries,devel,device-${{ inputs.hip_arch }}]==${{ inputs.rocm_version }}"
+          .rocm-win\Scripts\rocm-sdk.exe init
+
+      - name: Build strata-nemochonk.exe (target ncx)
+        shell: cmd
+        run: |
+          setlocal EnableDelayedExpansion
+          for /f "delims=" %%R in ('.rocm-win\Scripts\rocm-sdk.exe path --root') do set "ROCM=%%R"
+          if not exist "!ROCM!\lib\llvm\bin\clang++.exe" (
+            echo ERROR: ROCm compiler not found in "!ROCM!"
+            exit /b 1
+          )
+          set "ROCM_F=!ROCM:\=/!"
+          set "BITCODE=!ROCM_F!/lib/llvm/amdgcn/bitcode"
+
+          set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+          for /f "delims=" %%V in ('"!VSWHERE!" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VS=%%V"
+          if not defined VS (
+            echo ERROR: Visual Studio C++ Build Tools not found
+            exit /b 1
+          )
+          call "!VS!\VC\Auxiliary\Build\vcvars64.bat" >nul
+
+          set "HIP_PLATFORM=amd"
+          set "HIP_PATH=!ROCM!"
+          set "ROCM_PATH=!ROCM!"
+          set "PATH=!ROCM!\bin;!ROCM!\lib\llvm\bin;!PATH!"
+
+          cmake -G Ninja -S strata-src\engine\src\nemochonk\hip -B build-ncx ^
+            -DCMAKE_BUILD_TYPE=Release ^
+            "-DNC_HIP_ARCH=${{ inputs.hip_arch }}" ^
+            "-DCMAKE_C_COMPILER=!ROCM_F!/lib/llvm/bin/clang.exe" ^
+            "-DCMAKE_CXX_COMPILER=!ROCM_F!/lib/llvm/bin/clang++.exe" ^
+            "-DCMAKE_HIP_COMPILER=!ROCM_F!/lib/llvm/bin/clang++.exe" ^
+            "-DCMAKE_HIP_COMPILER_ROCM_ROOT=!ROCM_F!" ^
+            "-DCMAKE_PREFIX_PATH=!ROCM_F!" ^
+            "-DCMAKE_HIP_FLAGS=--rocm-path=!ROCM_F! --rocm-device-lib-path=!BITCODE!"
+
+          cmake --build build-ncx --target ncx
+
+      - name: Stage overlay package
+        shell: pwsh
+        run: |
+          $out = "dist/strata-ncx-logprobs-${{ inputs.strata_tag }}-${{ inputs.hip_arch }}"
+          New-Item -ItemType Directory -Force -Path "$out/serve" | Out-Null
+
+          $exe = Get-ChildItem -Path "build-ncx" -Filter "ncx.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) {
+            throw "ncx.exe not found under build-ncx"
+          }
+          Copy-Item $exe.FullName "$out/strata-nemochonk.exe"
+          Copy-Item "strata-src/terminal/serve/nemochonk_kind.py" "$out/serve/nemochonk_kind.py"
+          Copy-Item "strata-src/terminal/serve/server.py" "$out/serve/server.py"
+          Copy-Item "strata-patch/apply.bat" "$out/apply.bat"
+          Copy-Item "strata-patch/README.md" "$out/README.md"
+
+          Get-ChildItem -Recurse $out | Format-Table FullName, Length
+
+      - name: Upload overlay artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-ncx-logprobs-${{ inputs.strata_tag }}-${{ inputs.hip_arch }}
+          path: dist/strata-ncx-logprobs-${{ inputs.strata_tag }}-${{ inputs.hip_arch }}
+          retention-days: 30

@@ -1,0 +1,190 @@
+diff --git a/engine/src/nemochonk/ncx/ncx_batch.inc b/engine/src/nemochonk/ncx/ncx_batch.inc
+index 5528002..9413edf 100644
+--- a/engine/src/nemochonk/ncx/ncx_batch.inc
++++ b/engine/src/nemochonk/ncx/ncx_batch.inc
+@@ -151,7 +151,8 @@ struct NcxBatch {
+ 
+     void admit(int i, uint64_t seq, const std::atomic<uint64_t>& stop, const std::vector<int>& ids,
+                int limit, float temp, float top_p, float min_p, int top_k, const std::mt19937_64& rng,
+-               strata::core::SlotHold hold, bool cache) {
++               strata::core::SlotHold hold, bool cache,
++               int req_logprobs = -1, const std::vector<int32_t>& req_allowed = {}) {
+         Slot& s = slots[i];
+         const double start = now_s();
+         const int n = (int)ids.size();
+@@ -288,7 +289,14 @@ struct NcxBatch {
+         const bool aborted = stopped();
+         if (aborted) why = "stopped";
+         else if (s.parked) why = "yield";
+-        else if (limit) why = emit(i, pick(s, 0));
++        else if (limit) {
++            const int tok0 = pick(s, 0);
++            why = emit(i, tok0);
++            if (req_logprobs >= 0) {
++                CK(cudaMemcpy(scratch.data(), e.d_logits, (size_t)VOCAB * 4, cudaMemcpyDeviceToHost));
++                ncx_print_lp_line(scratch, tok0, req_logprobs, req_allowed);
++            }
++        }
+         s.active = why == nullptr;
+         s.reading = false;
+         s.last_used = ++lru_clock;
+diff --git a/engine/src/nemochonk/ncx/ncx_serve.inc b/engine/src/nemochonk/ncx/ncx_serve.inc
+index ce3c59a..3fee052 100644
+--- a/engine/src/nemochonk/ncx/ncx_serve.inc
++++ b/engine/src/nemochonk/ncx/ncx_serve.inc
+@@ -889,6 +889,56 @@ static std::string ncx_pct_decode(const std::string& s) {
+     return o;
+ }
+ 
++static void ncx_print_lp_line(const std::vector<float>& row, int token, int k,
++                              const std::vector<int32_t>& allowed) {
++    if (token < 0 || (size_t)token >= row.size() || row.empty()) {
++        std::printf("LP nan\n");
++        return;
++    }
++    float mx = row[0];
++    for (const float v : row) if (v > mx) mx = v;
++    double se = 0.0;
++    for (const float v : row) se += std::exp((double)v - (double)mx);
++    const double lse = (double)mx + std::log(se);
++    std::printf("LP %.6f", (double)row[(size_t)token] - lse);
++    if (!allowed.empty()) {
++        for (const int32_t id : allowed) {
++            if (id == token || id < 0 || (size_t)id >= row.size()) continue;
++            std::printf(" %d:%.6f", (int)id, (double)row[(size_t)id] - lse);
++        }
++        std::printf("\n");
++        return;
++    }
++    if (k > 0 && k <= 20) {
++        float topv[20];
++        int32_t topi[20];
++        int m = 0;
++        const int kk = std::min<int>(k, (int)row.size());
++        const size_t nv = row.size();
++        const float* lp = row.data();
++        for (size_t v = 0; v < nv; ++v) {
++            const float f = lp[v];
++            if (m == kk && !(f > topv[m - 1])) continue;
++            int j = m < kk ? m++ : m - 1;
++            for (; j > 0 && f > topv[j - 1]; --j) { topv[j] = topv[j - 1]; topi[j] = topi[j - 1]; }
++            topv[j] = f;
++            topi[j] = (int32_t)v;
++        }
++        for (int j = 0; j < m; ++j)
++            std::printf(" %d:%.6f", topi[j], (double)topv[j] - lse);
++    } else if (k > 0) {
++        static std::vector<int32_t> ord;
++        ord.resize(row.size());
++        for (size_t v = 0; v < row.size(); ++v) ord[v] = (int32_t)v;
++        const int kk = std::min<int>(k, (int)row.size());
++        std::partial_sort(ord.begin(), ord.begin() + kk, ord.end(),
++                          [&](int32_t a, int32_t b) { return row[(size_t)a] > row[(size_t)b]; });
++        for (int j = 0; j < kk; ++j)
++            std::printf(" %d:%.6f", ord[(size_t)j], (double)row[(size_t)ord[(size_t)j]] - lse);
++    }
++    std::printf("\n");
++}
++
+ #include "ncx_batch.inc"
+ 
+ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, NcxVision* vis,
+@@ -1192,6 +1242,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts,
+         long long req_pin = 0;
+         float temp = 0.f, top_p = 1.f, min_p = 0.005f;
+         int top_k = 0;
++        int req_logprobs = -1;
++        std::vector<int32_t> req_allowed;
+         int hold_n = -1, hold_id = -1;
+         uint64_t seed = 0;
+         bool has_seed = false;
+@@ -1250,6 +1302,18 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts,
+             else if (k == "predict") predcsv = v;  // nc-fastmtp: predicted output (token ids): a draft source of the verify loop
+             else if (k == "hold") parse_hold(v, hold_n, hold_id);
+             else if (k == "pin") req_pin = std::atoll(v.c_str());  // strata_prefix: a checkpoint after the first N prompt tokens
++            else if (k == "logprobs") req_logprobs = std::atoi(v.c_str());
++            else if (k == "allowed") {
++                const char* p = v.c_str();
++                char* endp = nullptr;
++                while (*p) {
++                    long av = std::strtol(p, &endp, 10);
++                    if (endp == p) break;
++                    if (av >= 0) req_allowed.push_back((int32_t)av);
++                    p = endp;
++                    if (*p == ',') ++p;
++                }
++            }
+         }
+         if (bad_lora) { std::printf("ERR invalid_lora\n"); std::fflush(stdout); continue; }
+         if (prefill_only) max_new = 0;
+@@ -1277,7 +1341,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts,
+             if (!image_paths.empty()) { std::printf("ERR images require exclusive GEN\n"); std::fflush(stdout); continue; }
+             e.img_active = false;
+             batch.admit(slot, gen_no, q.stop_for, ids, max_new, temp, top_p, min_p, top_k, rng,
+-                        strata::core::slot_hold_from(hold_n, hold_id, hold_n > 0 && hold_id >= 0), slot_cache);
++                        strata::core::slot_hold_from(hold_n, hold_id, hold_n > 0 && hold_id >= 0), slot_cache,
++                        req_logprobs, req_allowed);
+             continue;
+         }
+         const uint64_t h0 = e.tier.hits, m0 = e.tier.misses;
+@@ -1773,7 +1838,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts,
+         int wide_max_t_used = 0;
+         // Speculative decode: lossless Target Direct Sample Match for sampled requests when enabled by arch default or NCX_SPEC_SAMPLED=1.
+         // Lossless: each verified row calls the exact same target sampler/RNG as plain decode and stops at the first mismatch.
+-        if (g_serve_spec && (temp <= 0.f || e.acfg.spec_sampled)) {
++        if (g_serve_spec && req_logprobs < 0 && (temp <= 0.f || e.acfg.spec_sampled)) {
+             static Spec2* sp_greedy = nullptr;   // keep greedy and sampled cost/acceptance calibration separate
+             static Spec2* sp_sampled = nullptr;
+             static float last_sampled_temp = -1.f;
+@@ -1893,6 +1958,10 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts,
+         while (next >= 0 && gen_cnt < max_new) {
+             if (stop_req()) { finish = "stopped"; break; }
+             std::printf("T %d\n", next);
++            if (req_logprobs >= 0) {
++                CK(cudaMemcpy(row.data(), e.d_logits, (size_t)VOCAB * 4, cudaMemcpyDeviceToHost));
++                ncx_print_lp_line(row, next, req_logprobs, req_allowed);
++            }
+             std::fflush(stdout);
+             ++gen_cnt;
+             strata::core::slot_hold_emitted(hold, next);
+diff --git a/terminal/serve/nemochonk_kind.py b/terminal/serve/nemochonk_kind.py
+index 3cc4a03..a815a81 100644
+--- a/terminal/serve/nemochonk_kind.py
++++ b/terminal/serve/nemochonk_kind.py
+@@ -56,8 +56,7 @@ MODEL_IDS = (
+     "nemochonk-nano-95b-a7b-preview",
+ )
+ #: what the engine refuses to do for a request, with the reason a client reads (400 before anything is sent).  min_p is NOT here: the card's own sampling uses it.
+-REFUSED = {"logprobs": "logprobs: not supported by the NemoChonk-Nano-95B-A7B engine",
+-           "logit_bias": "logit_bias: not supported by the NemoChonk-Nano-95B-A7B engine",
++REFUSED = {"logit_bias": "logit_bias: not supported by the NemoChonk-Nano-95B-A7B engine",
+            "repetition_penalty": "repetition_penalty: not supported by the NemoChonk-Nano-95B-A7B engine (the model card: never use one, it crushes the structural tokens)",
+            "frequency_penalty": "frequency_penalty: not supported by the NemoChonk-Nano-95B-A7B engine",
+            "presence_penalty": "presence_penalty: not supported by the NemoChonk-Nano-95B-A7B engine"}
+@@ -695,9 +694,6 @@ def refuse(engine, req: dict) -> None:
+     """A request for something this engine cannot do is a 400 with the reason, never a silent difference in the answer.  min_p is supported."""
+     if getattr(engine, "nemochonk_engine", False) is not True:
+         return
+-    from serve.server_parts.core import top_logprobs
+-    if top_logprobs(req) is not None:
+-        raise ValueError(REFUSED["logprobs"])
+     if not isinstance(req, dict):
+         return
+     if req.get("logit_bias"):
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index 1c14f84..a8c46ef 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -2297,6 +2297,12 @@ class StrataEngine:
+                     and all(isinstance(x, int) and not isinstance(x, bool) for x in hold)
+                     and hold[0] > 0 and hold[1] >= 0):
+                 keys += f" hold={hold[0]}:{hold[1]}"
++            k = top_logprobs(sampling)
++            if k is not None:
++                keys += f" logprobs={k}"
++                ids = allowed_ids(sampling)
++                if ids:
++                    keys += " allowed=" + ",".join(str(i) for i in ids)
+             return keys
+         if ling32:
+             # Ling-3.2-Air (serve/ling32_kind.py): the GEN keys it takes are temperature, top_p, top_k and seed; anything else is `ERR unsupported key` (a request that asks for min_p
